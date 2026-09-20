@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // 开发服务与生产构建不能共用缓存；并行运行 build 会令 dev 引用的 chunk 消失。
+  distDir: process.env.NODE_ENV === "development" ? ".next-dev" : ".next",
   experimental: {
     serverActions: { bodySizeLimit: "55mb" },
   },
