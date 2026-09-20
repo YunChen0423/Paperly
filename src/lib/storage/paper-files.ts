@@ -1,0 +1,66 @@
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { getServerClient } from "@/lib/db/client";
+
+export type PaperFileKind = "original" | "translation" | "cover" | "auto-cover";
+
+const r2Variables = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"] as const;
+let r2Client: S3Client | undefined;
+
+function r2Config() {
+  const values = r2Variables.map((name) => process.env[name]?.trim() ?? "");
+  if (values.every((value) => !value)) return null;
+  if (values.some((value) => !value)) throw new Error("R2 配置不完整：需要 R2_ACCOUNT_ID、R2_ACCESS_KEY_ID、R2_SECRET_ACCESS_KEY 和 R2_BUCKET");
+  const [accountId, accessKeyId, secretAccessKey, bucket] = values;
+  return { accountId, accessKeyId, secretAccessKey, bucket };
+}
+
+function client(config: NonNullable<ReturnType<typeof r2Config>>): S3Client {
+  return r2Client ??= new S3Client({
+    region: "auto",
+    endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
+  });
+}
+
+export function paperFileUrl(paperId: string, kind: PaperFileKind): string {
+  return `/api/papers/${paperId}/files/${kind}`;
+}
+
+function objectKey(paperId: string, kind: PaperFileKind): string {
+  const suffix = kind === "original" || kind === "translation" ? "pdf" : "webp";
+  return `papers/${paperId}/${kind}.${suffix}`;
+}
+
+export async function uploadPaperFile(paperId: string, kind: PaperFileKind, bytes: Buffer | ArrayBuffer, contentType: string): Promise<string> {
+  const body = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  const config = r2Config();
+  if (config) {
+    await client(config).send(new PutObjectCommand({ Bucket: config.bucket, Key: objectKey(paperId, kind), Body: body, ContentType: contentType }));
+    return paperFileUrl(paperId, kind);
+  }
+  const storage = getServerClient().storage.from("pdfs");
+  const legacyKey = kind === "original" ? `${paperId}.pdf` :
+    kind === "translation" ? `translations/${paperId}.pdf` :
+    kind === "cover" ? `thumbnails/manual/${paperId}.webp` : `thumbnails/${paperId}.webp`;
+  const { error } = await storage.upload(legacyKey, body, { contentType, upsert: kind !== "original" });
+  if (error) throw error;
+  const url = storage.getPublicUrl(legacyKey).data.publicUrl;
+  return kind === "original" ? url : `${url}?v=${Date.now()}`;
+}
+
+export async function signedPaperFileUrl(paperId: string, kind: PaperFileKind): Promise<string> {
+  const config = r2Config();
+  if (!config) throw new Error("R2 尚未配置");
+  return getSignedUrl(client(config), new GetObjectCommand({ Bucket: config.bucket, Key: objectKey(paperId, kind) }), { expiresIn: 3600 });
+}
+
+export async function readablePaperFileUrl(source: string): Promise<string> {
+  const match = /^\/api\/papers\/([0-9a-f-]{36})\/files\/(original|translation|cover|auto-cover)$/i.exec(source);
+  return match ? signedPaperFileUrl(match[1], match[2] as PaperFileKind) : source;
+}
+
+export async function fetchPaperFile(source: string, init?: RequestInit): Promise<Response> {
+  return fetch(await readablePaperFileUrl(source), init);
+}

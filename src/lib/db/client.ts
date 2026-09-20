@@ -1,0 +1,142 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/lib/db/schema";
+
+let cachedClient: SupabaseClient<Database> | null = null;
+let lastJwtDiagnosticAt = 0;
+const readState = new AsyncLocalStorage<{ stale: boolean }>();
+const readCache = new Map<string, { body: string; contentType: string; contentRange: string | null; savedAt: number }>();
+const READ_CACHE_MS = 5 * 60_000;
+
+export async function withDatabaseReadState<T>(load: () => Promise<T>): Promise<{ result: T; stale: boolean }> {
+  const state = { stale: false };
+  const result = await readState.run(state, async () => await load());
+  return { result, stale: state.stale };
+}
+
+export async function tryDatabaseReadState<T>(load: () => Promise<T>): Promise<{ result: T; stale: boolean; unavailable?: never } | { unavailable: true; result?: never; stale?: never }> {
+  try {
+    return await withDatabaseReadState(load);
+  } catch (error) {
+    if (error instanceof Error && /JWT issued at future|PGRST303/.test(error.message)) return { unavailable: true };
+    throw error;
+  }
+}
+
+function staleResponse(key: string | null): Response | null {
+  if (!key || !readState.getStore()) return null;
+  const cached = readCache.get(key);
+  if (!cached) return null;
+  if (Date.now() - cached.savedAt > READ_CACHE_MS) {
+    readCache.delete(key);
+    return null;
+  }
+  readState.getStore()!.stale = true;
+  const headers = new Headers({ "content-type": cached.contentType });
+  if (cached.contentRange) headers.set("content-range", cached.contentRange);
+  return new Response(cached.body, { status: 200, headers });
+}
+
+const retryDelays = [300, 700, 1500, 3000, 5000, 7000];
+
+function describeJwtFailure(response: Response, input: RequestInfo | URL) {
+  const now = Date.now();
+  if (now - lastJwtDiagnosticAt < 60_000) return;
+  lastJwtDiagnosticAt = now;
+  const rawUrl = input instanceof Request ? input.url : String(input);
+  const diagnostic = {
+    path: new URL(rawUrl).pathname,
+    status: response.status,
+    localUtc: new Date(now).toISOString(),
+    serverUtc: response.headers.get("date"),
+    requestId: response.headers.get("x-request-id") ?? response.headers.get("x-supabase-request-id"),
+    cfRay: response.headers.get("cf-ray"),
+  };
+  // Next.js 的开发错误浮层会把 console.error 当成未处理异常；缓存回退成功并非异常。
+  process.stderr.write(`[Paperly] Supabase 读取重试后仍失败 ${JSON.stringify(diagnostic)}\n`);
+}
+
+const retryTransientJwtFetch: typeof fetch = async (input, init) => {
+  const method = (
+    init?.method ?? (input instanceof Request ? input.method : "GET")
+  ).toUpperCase();
+  const secretKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  // sb_secret_* 是 API key，不是 JWT；保留 apikey，但不要作为 Bearer 凭证发送。
+  // 如果将来使用真正的用户会话 JWT，则不会触碰其 Authorization 头。
+  const apiKeyOnly = Boolean(secretKey?.startsWith("sb_secret_") && headers.get("authorization") === `Bearer ${secretKey}`);
+  if (apiKeyOnly) headers.delete("authorization");
+  const requestInit = apiKeyOnly ? { ...init, headers } : init;
+  const requestUrl = input instanceof Request ? input.url : String(input);
+  const isDataRead = method === "GET" && requestUrl.startsWith(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/`) && headers.get("apikey") === secretKey && !headers.has("authorization");
+  const cacheKey = isDataRead ? `${requestUrl}|${headers.get("accept") ?? ""}|${headers.get("accept-profile") ?? ""}|${headers.get("range") ?? ""}|${headers.get("prefer") ?? ""}` : null;
+
+  for (let attempt = 0; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(input, requestInit);
+    } catch (error) {
+      if (attempt >= 2) {
+        const cached = staleResponse(cacheKey);
+        if (cached) return cached;
+      }
+      if (method !== "GET" || attempt >= 3 || init?.signal?.aborted) throw error;
+      await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+      continue;
+    }
+    if (response.ok) {
+      if (method !== "GET") readCache.clear();
+      if (cacheKey && response.status === 200 && response.headers.get("content-type")?.includes("json") && Number(response.headers.get("content-length") || 0) < 1_500_000) {
+        const body = await response.clone().text();
+        if (body.length < 1_500_000) {
+          readCache.set(cacheKey, { body, contentType: response.headers.get("content-type") ?? "application/json", contentRange: response.headers.get("content-range"), savedAt: Date.now() });
+          if (readCache.size > 80) readCache.delete(readCache.keys().next().value!);
+        }
+      }
+      return response;
+    }
+    if (method !== "GET") return response;
+
+    const body = await response.clone().text();
+    const jwtFuture = response.status === 401 && /"code"\s*:\s*"PGRST303"/.test(body) && body.includes("JWT issued at future");
+    if (!jwtFuture && response.status !== 502 && response.status !== 503 && response.status !== 504) return response;
+    if (attempt >= 2) {
+      const cached = staleResponse(cacheKey);
+      if (cached) {
+        if (jwtFuture) describeJwtFailure(response, input);
+        return cached;
+      }
+    }
+    const lastAttempt = jwtFuture ? 6 : 3;
+    if (attempt >= lastAttempt) {
+      if (jwtFuture) describeJwtFailure(response, input);
+      return response;
+    }
+    await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+  }
+};
+
+/**
+ * 服务端 Supabase 客户端。优先使用 service_role（绕过 RLS），
+ * 未配置时回退到 anon key。所有数据库访问均应在服务端完成。
+ */
+export function getServerClient(): SupabaseClient<Database> {
+  if (cachedClient) return cachedClient;
+
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!url || !key) {
+    throw new Error(
+      "Supabase 环境变量未配置：需要 NEXT_PUBLIC_SUPABASE_URL 与 SUPABASE_SERVICE_ROLE_KEY",
+    );
+  }
+
+  cachedClient = createClient(url, key, {
+    auth: { persistSession: false },
+    global: { fetch: retryTransientJwtFetch },
+  });
+  return cachedClient;
+}

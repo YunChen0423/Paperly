@@ -1,0 +1,52 @@
+# dependencies
+/node_modules
+/.venv-pdf2zh
+/.local-pdf2zh
+/.pnp
+.pnp.*
+.yarn/*
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+/public/pdf.worker.min.mjs
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files
+.env*
+!.env.example
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# runtime data (do not commit)
+/uploads
+/local.db
+*.sqlite
+*.sqlite3
+/ai-cache
+/pdf-cache
+/tmp
+*.pdf
+*.ses
+__pycache__/
+*.pyc
