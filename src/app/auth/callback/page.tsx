@@ -24,12 +24,16 @@ export default function AuthCallbackPage() {
       const code = query.get("code");
       const tokenHash = query.get("token_hash");
       const type = query.get("type");
+      const requestedNext = query.get("next");
+      const next = requestedNext?.startsWith("/") && !requestedNext.startsWith("//")
+        ? requestedNext
+        : "/auth/set-password";
       let error: Error | null = null;
       if (accessToken && refreshToken) {
         ({ error } = await client.auth.setSession({ access_token: accessToken, refresh_token: refreshToken }));
       } else if (code) {
         ({ error } = await client.auth.exchangeCodeForSession(code));
-      } else if (tokenHash && (type === "invite" || type === "magiclink" || type === "email")) {
+      } else if (tokenHash && (type === "invite" || type === "magiclink" || type === "email" || type === "recovery")) {
         ({ error } = await client.auth.verifyOtp({ token_hash: tokenHash, type }));
       } else {
         throw new Error("登录信息不完整");
@@ -37,7 +41,7 @@ export default function AuthCallbackPage() {
       if (error) throw error;
       if (cancelled) return;
       window.history.replaceState(null, "", "/auth/callback");
-      window.location.replace("/library");
+      window.location.replace(next);
     };
 
     finish().catch(() => {

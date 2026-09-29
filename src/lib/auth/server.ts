@@ -39,9 +39,9 @@ export async function currentMember(): Promise<{ id: string; email: string | nul
   const id = data?.claims?.sub;
   if (error || !id) return null;
   const membership = await client.from("app_members")
-    .select("active")
+    .select("active,password_set_at")
     .eq("user_id", id)
     .maybeSingle();
-  if (membership.error || !membership.data?.active) return null;
+  if (membership.error || !membership.data?.active || !membership.data.password_set_at) return null;
   return { id, email: typeof data.claims.email === "string" ? data.claims.email : null };
 }

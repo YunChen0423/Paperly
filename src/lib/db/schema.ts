@@ -93,6 +93,7 @@ export type AppMemberRow = {
   user_id: string;
   role: "owner" | "member";
   active: boolean;
+  password_set_at: string | null;
   created_at: string;
 };
 

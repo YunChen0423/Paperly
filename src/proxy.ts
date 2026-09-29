@@ -29,26 +29,41 @@ export async function proxy(request: NextRequest) {
     },
   );
 
-  const publicPath = path === "/login" || path.startsWith("/auth/");
+  const callbackPath = path === "/auth/callback";
+  const passwordPath = path === "/auth/set-password";
   const { data } = await supabase.auth.getClaims();
   const userId = data?.claims?.sub;
-  let allowed = false;
+  let active = false;
+  let passwordReady = false;
   if (userId) {
     const { data: member } = await supabase.from("app_members")
-      .select("active")
+      .select("active,password_set_at")
       .eq("user_id", userId)
       .maybeSingle();
-    allowed = member?.active === true;
+    active = member?.active === true;
+    passwordReady = active && Boolean(member?.password_set_at);
   }
-  if (publicPath) {
-    if (path === "/login" && allowed) {
-      const redirect = NextResponse.redirect(new URL("/library", request.url));
+  if (callbackPath) return response;
+  if (path === "/login") {
+    if (passwordReady || active) {
+      const redirect = NextResponse.redirect(new URL(passwordReady ? "/library" : "/auth/set-password", request.url));
       response.headers.getSetCookie().forEach((cookie) => redirect.headers.append("set-cookie", cookie));
       return redirect;
     }
     return response;
   }
-  if (allowed) return response;
+  if (passwordPath) {
+    if (active) return response;
+    const redirect = NextResponse.redirect(new URL(userId ? "/login?error=not-invited" : "/login", request.url));
+    response.headers.getSetCookie().forEach((cookie) => redirect.headers.append("set-cookie", cookie));
+    return redirect;
+  }
+  if (passwordReady) return response;
+  if (active) {
+    const redirect = NextResponse.redirect(new URL("/auth/set-password", request.url));
+    response.headers.getSetCookie().forEach((cookie) => redirect.headers.append("set-cookie", cookie));
+    return redirect;
+  }
   const denied = path.startsWith("/api/")
     ? NextResponse.json({ error: "Unauthorized" }, { status: userId ? 403 : 401 })
     : NextResponse.redirect(new URL(userId ? "/login?error=not-invited" : "/login", request.url));
