@@ -22,14 +22,18 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!referenced) return new NextResponse(null, { status: 404 });
   try {
     // PDF.js must read same-origin bytes; redirecting to private R2 requires bucket CORS.
+    const range = request.headers.get("range");
     const upstream = await fetch(await signedPaperFileUrl(id, kind as PaperFileKind), {
-      headers: request.headers.has("range") ? { Range: request.headers.get("range")! } : {},
+      headers: range ? { Range: range } : undefined,
       cache: "no-store",
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
     });
-    if (!upstream.ok && upstream.status !== 416) return new NextResponse("文件读取失败", { status: 502 });
+    if ((!upstream.ok && upstream.status !== 416) || (!upstream.body && upstream.status !== 416)) {
+      return new NextResponse("文件读取失败", { status: upstream.status === 404 ? 404 : 502 });
+    }
+
     const headers = new Headers({ "Cache-Control": "private, no-store" });
-    for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "etag"]) {
+    for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
       const value = upstream.headers.get(name);
       if (value) headers.set(name, value);
     }

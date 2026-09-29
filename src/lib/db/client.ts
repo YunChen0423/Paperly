@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/db/schema";
+import { authEnabled, createUserClient, requireAuthConfiguration } from "@/lib/auth/server";
 
 let cachedClient: SupabaseClient<Database> | null = null;
 let lastJwtDiagnosticAt = 0;
@@ -116,21 +117,23 @@ const retryTransientJwtFetch: typeof fetch = async (input, init) => {
   }
 };
 
-/**
- * 服务端 Supabase 客户端。优先使用 service_role（绕过 RLS），
- * 未配置时回退到 anon key。所有数据库访问均应在服务端完成。
- */
-export function getServerClient(): SupabaseClient<Database> {
+/** Request-scoped user client when Auth is enabled. Legacy admin access is local-dev only. */
+export async function getServerClient(): Promise<SupabaseClient<Database>> {
+  requireAuthConfiguration();
+  if (authEnabled()) return createUserClient(retryTransientJwtFetch);
+  return getAdminClient();
+}
+
+/** Bypasses RLS. Restrict to offline migration and authorized background jobs. */
+export function getAdminClient(): SupabaseClient<Database> {
   if (cachedClient) return cachedClient;
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!url || !key) {
     throw new Error(
-      "Supabase 环境变量未配置：需要 NEXT_PUBLIC_SUPABASE_URL 与 SUPABASE_SERVICE_ROLE_KEY",
+      "Supabase 管理员环境变量未配置：需要 NEXT_PUBLIC_SUPABASE_URL 与 SUPABASE_SERVICE_ROLE_KEY",
     );
   }
 

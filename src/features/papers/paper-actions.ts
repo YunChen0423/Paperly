@@ -147,7 +147,7 @@ export async function completePaperMetadataAction(
   if (!paper) throw new Error("论文不存在");
   if (!paper.pdf_source) throw new Error("该论文没有 PDF 来源");
 
-  const parsed = await parseFromPdf(paper.pdf_source, undefined, true);
+  const parsed = await parseFromPdf(paper.pdf_source, undefined, true, id);
   const patch: Partial<PaperInput> = {};
   if ((!paper.title || paper.title === "(未命名论文)") && parsed.title) {
     patch.title = parsed.title;
@@ -185,7 +185,7 @@ export async function updatePaperAction(
 
 export async function updateReadingStatusAction(id: string, status: PaperInput["reading_status"]): Promise<void> {
   if (!/^[0-9a-f-]{36}$/i.test(id) || !status || !["To Read", "Reading", "Read", "Archived"].includes(status)) throw new Error("阅读状态无效");
-  const { error } = await getServerClient().from(TABLES.papers).update({ reading_status: status }).eq("id", id);
+  const { error } = await (await getServerClient()).from(TABLES.papers).update({ reading_status: status }).eq("id", id);
   if (error) throw new Error(error.message);
   // Library/详情页均是动态读取；客户端可在后台刷新，不阻塞状态选择。
 }
@@ -204,7 +204,7 @@ export async function deletePapersAction(ids: string[]): Promise<number> {
     throw new Error("论文 ID 无效");
   }
 
-  const { data, error } = await getServerClient()
+  const { data, error } = await (await getServerClient())
     .from(TABLES.papers)
     .delete()
     .in("id", uniqueIds)

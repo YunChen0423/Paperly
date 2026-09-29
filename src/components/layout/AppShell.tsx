@@ -6,15 +6,16 @@ import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { BreadcrumbProvider } from "./DetailBreadcrumb";
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({ children, showLogout }: { children: React.ReactNode; showLogout: boolean }) {
   const pathname = usePathname();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => pathname.startsWith("/papers/"));
   useEffect(() => {
     setSidebarCollapsed(pathname.startsWith("/papers/"));
   }, [pathname]);
+  if (pathname === "/login" || pathname.startsWith("/auth/")) return <>{children}</>;
   return (
     <div className="flex h-screen w-full overflow-hidden">
-      <Sidebar collapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((value) => !value)} />
+      <Sidebar collapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((value) => !value)} showLogout={showLogout} />
       <BreadcrumbProvider>{(title) => <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <TopBar detailTitle={title} />
         <main className="min-h-0 min-w-0 flex-1 overflow-auto">{children}</main>

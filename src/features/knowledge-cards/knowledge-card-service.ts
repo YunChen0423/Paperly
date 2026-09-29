@@ -7,7 +7,7 @@ function mapCard(row: KnowledgeCardRow, projectIds: string[]): KnowledgeCard {
 }
 
 async function fetchProjectLinks(): Promise<Map<string, string[]>> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.knowledgeCardProjects)
     .select("*");
@@ -23,7 +23,7 @@ async function fetchProjectLinks(): Promise<Map<string, string[]>> {
 }
 
 async function fetchProjectIds(cardId: string): Promise<string[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.knowledgeCardProjects)
     .select("project_id")
@@ -33,7 +33,7 @@ async function fetchProjectIds(cardId: string): Promise<string[]> {
 }
 
 async function setCardProjects(cardId: string, projectIds: string[]): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   await client.from(TABLES.knowledgeCardProjects).delete().eq("knowledge_card_id", cardId);
 
   if (projectIds.length > 0) {
@@ -47,7 +47,7 @@ async function setCardProjects(cardId: string, projectIds: string[]): Promise<vo
 }
 
 export async function listCards(): Promise<KnowledgeCard[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data: rows, error } = await client
     .from(TABLES.knowledgeCards)
     .select("*")
@@ -59,7 +59,7 @@ export async function listCards(): Promise<KnowledgeCard[]> {
 }
 
 export async function listCardsForPaper(paperId: string): Promise<KnowledgeCard[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data: rows, error } = await client.from(TABLES.knowledgeCards).select("*").eq("paper_id", paperId).order("created_at", { ascending: false });
   if (error) throw new Error(error.message);
   const links = rows?.length ? await fetchProjectLinks() : new Map<string, string[]>();
@@ -67,7 +67,7 @@ export async function listCardsForPaper(paperId: string): Promise<KnowledgeCard[
 }
 
 export async function getCard(id: string): Promise<KnowledgeCard | null> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data: row, error } = await client
     .from(TABLES.knowledgeCards)
     .select("*")
@@ -81,7 +81,7 @@ export async function getCard(id: string): Promise<KnowledgeCard | null> {
 }
 
 export async function createCard(input: KnowledgeCardInput): Promise<KnowledgeCard> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data: row, error } = await client
     .from(TABLES.knowledgeCards)
     .insert({
@@ -109,7 +109,7 @@ export async function updateCard(
   id: string,
   input: Partial<KnowledgeCardInput>,
 ): Promise<KnowledgeCard> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const patch: Partial<KnowledgeCardRow> = {};
   if (input.title !== undefined) patch.title = input.title;
   if (input.content !== undefined) patch.content = input.content;
@@ -137,7 +137,7 @@ export async function updateCard(
 }
 
 export async function deleteCard(id: string): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { error } = await client.from(TABLES.knowledgeCards).delete().eq("id", id);
   if (error) throw new Error(error.message);
 }

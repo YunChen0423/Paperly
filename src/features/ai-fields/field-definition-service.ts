@@ -4,7 +4,7 @@ import type { FieldDefinition, FieldDefinitionInput } from "@/types/ai-field";
 import { DEFAULT_AI_FIELDS } from "@/config/default-ai-fields";
 
 export async function listFieldDefinitions(): Promise<FieldDefinition[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.fieldDefinitions)
     .select("*")
@@ -16,7 +16,7 @@ export async function listFieldDefinitions(): Promise<FieldDefinition[]> {
 export async function getFieldDefinition(
   id: string,
 ): Promise<FieldDefinition | null> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.fieldDefinitions)
     .select("*")
@@ -30,7 +30,7 @@ export async function getFieldDefinition(
  * 首次运行时种子化默认 AI Fields。只在表为空时执行，不覆盖已有配置。
  */
 export async function ensureDefaultFieldDefinitions(): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { count, error } = await client
     .from(TABLES.fieldDefinitions)
     .select("*", { count: "exact", head: true });
@@ -51,7 +51,7 @@ export async function ensureDefaultFieldDefinitions(): Promise<void> {
 export async function createFieldDefinition(
   input: FieldDefinitionInput,
 ): Promise<FieldDefinition> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.fieldDefinitions)
     .insert({
@@ -71,7 +71,7 @@ export async function updateFieldDefinition(
   id: string,
   input: Partial<FieldDefinitionInput>,
 ): Promise<FieldDefinition> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const patch: Partial<FieldDefinitionRow> = {};
   if (input.name !== undefined) patch.name = input.name;
   if (input.prompt !== undefined) patch.prompt = input.prompt;
@@ -90,13 +90,13 @@ export async function updateFieldDefinition(
 }
 
 export async function deleteFieldDefinition(id: string): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { error } = await client.from(TABLES.fieldDefinitions).delete().eq("id", id);
   if (error) throw new Error(error.message);
 }
 
 export async function reorderFieldDefinitions(orderedIds: string[]): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   for (let index = 0; index < orderedIds.length; index++) {
     const { error } = await client
       .from(TABLES.fieldDefinitions)

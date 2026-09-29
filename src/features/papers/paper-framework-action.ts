@@ -47,7 +47,7 @@ export async function generatePaperFrameworkAction(paperId: string, force = fals
       if (nodes.length) return nodes;
     } catch { /* Rebuild invalid/older cached content. */ }
   }
-  const response = await fetchPaperFile(paper.pdf_source, { signal: AbortSignal.timeout(30_000) });
+  const response = await fetchPaperFile(paper.pdf_source, { signal: AbortSignal.timeout(30_000) }, paperId);
   if (!response.ok || Number(response.headers.get("content-length")) > 50_000_000) throw new Error("无法读取论文 PDF");
   const bytes = await response.arrayBuffer();
   if (bytes.byteLength > 50_000_000) throw new Error("PDF 超过 50 MB");

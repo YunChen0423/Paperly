@@ -10,6 +10,10 @@ import { getPaper, updatePaper } from "./paper-service";
 import { fetchPaperFile, uploadPaperFile } from "@/lib/storage/paper-files";
 import { extractPdfTextFromBuffer } from "@/lib/pdf/parser";
 import { encodeTranslationVariants, validTranslationVariants, type TranslationMode } from "./translation-cache";
+import { authEnabled, currentMember } from "@/lib/auth/server";
+import { getAdminClient } from "@/lib/db/client";
+import { TABLES } from "@/lib/db/schema";
+import { consumeAiQuota } from "@/lib/ai/client";
 
 const MAX_PDF_BYTES = 50_000_000;
 export type { TranslationMode } from "./translation-cache";
@@ -81,7 +85,7 @@ export type TranslationStatus = {
   error: string | null;
 };
 
-type PendingTranslation = { paperId: string; pdfSource: string; job: TranslationStatus; mode: TranslationMode };
+type PendingTranslation = { paperId: string; pdfSource: string; ownerId: string | null; job: TranslationStatus; mode: TranslationMode };
 const jobStore = globalThis as typeof globalThis & {
   __paperlyTranslationJobs?: Map<string, TranslationStatus>;
   __paperlyTranslationQueue?: PendingTranslation[];
@@ -165,13 +169,13 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
   });
 }
 
-async function translatePdf(paperId: string, pdfSource: string, job: TranslationStatus, mode: TranslationMode): Promise<string> {
+async function translatePdf(paperId: string, pdfSource: string, ownerId: string | null, job: TranslationStatus, mode: TranslationMode): Promise<string> {
   if (mode === "local") {
     job.stage = "启动本地 Qwen";
     await ensureLocalTranslator();
   }
   job.stage = "下载原文";
-  const response = await fetchPaperFile(pdfSource, { signal: AbortSignal.timeout(30_000) });
+  const response = await fetchPaperFile(pdfSource, { signal: AbortSignal.timeout(30_000) }, paperId);
   if (!response.ok || Number(response.headers.get("content-length") || 0) > MAX_PDF_BYTES) throw new Error("PDF 不可读取或超过 50 MB");
   const bytes = await response.arrayBuffer();
   if (bytes.byteLength > MAX_PDF_BYTES) throw new Error("PDF 超过 50 MB");
@@ -188,21 +192,36 @@ async function translatePdf(paperId: string, pdfSource: string, job: Translation
     if (translated.byteLength > 100_000_000) throw new Error("译文 PDF 超过 100 MB");
     await assertChineseTranslation(translated);
     const url = await uploadPaperFile(paperId, mode === "local" ? "translation-local" : "translation-hunyuan", translated, "application/pdf");
-    const latestPaper = await getPaper(paperId);
-    if (!latestPaper) throw new Error("论文已不存在");
-    const variants = validTranslationVariants(latestPaper.ai_values, pdfSource);
     const completedAt = new Date().toISOString();
-    variants[mode] = { mode, url, source: pdfSource, engine: translationConfig(mode).fingerprint, completedAt };
-    await updatePaper(paperId, { ai_values: {
-      ...latestPaper.ai_values,
-      __translated_pdf_variants: encodeTranslationVariants(variants),
-      __translated_pdf_selected_mode: mode,
-      __translated_pdf_url: url,
-      __translated_pdf_source: pdfSource,
-      __translated_pdf_engine: translationConfig(mode).fingerprint,
-      __translated_pdf_completed_at: completedAt,
-      __translated_pdf_validation: "valid",
-    } });
+    const translationValues = (aiValues: Record<string, string | string[]>) => {
+      const variants = validTranslationVariants(aiValues, pdfSource);
+      variants[mode] = { mode, url, source: pdfSource, engine: translationConfig(mode).fingerprint, completedAt };
+      return {
+        ...aiValues,
+        __translated_pdf_variants: encodeTranslationVariants(variants),
+        __translated_pdf_selected_mode: mode,
+        __translated_pdf_url: url,
+        __translated_pdf_source: pdfSource,
+        __translated_pdf_engine: translationConfig(mode).fingerprint,
+        __translated_pdf_completed_at: completedAt,
+        __translated_pdf_validation: "valid",
+      };
+    };
+    if (ownerId) {
+      const admin = getAdminClient();
+      const { data: latestPaper, error: readError } = await admin.from(TABLES.papers)
+        .select("ai_values,pdf_source")
+        .eq("id", paperId).eq("owner_id", ownerId).maybeSingle();
+      if (readError || !latestPaper || latestPaper.pdf_source !== pdfSource) throw new Error("论文已不存在或原文已更改");
+      const { data: updated, error: updateError } = await admin.from(TABLES.papers)
+        .update({ ai_values: translationValues(latestPaper.ai_values) })
+        .eq("id", paperId).eq("owner_id", ownerId).eq("pdf_source", pdfSource).select("id").maybeSingle();
+      if (updateError || !updated) throw new Error("无法保存译文");
+    } else {
+      const latestPaper = await getPaper(paperId);
+      if (!latestPaper) throw new Error("论文已不存在");
+      await updatePaper(paperId, { ai_values: translationValues(latestPaper.ai_values) });
+    }
     return url;
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -216,7 +235,7 @@ async function drainTranslationQueue(): Promise<void> {
     for (let pending = queue.shift(); pending; pending = queue.shift()) {
       pending.job.stage = "下载原文";
       try {
-        const url = await translatePdf(pending.paperId, pending.pdfSource, pending.job, pending.mode ?? "local");
+        const url = await translatePdf(pending.paperId, pending.pdfSource, pending.ownerId, pending.job, pending.mode ?? "local");
         Object.assign(pending.job, { state: "ready", progress: 100, stage: "已保存", url });
       } catch (error) {
         Object.assign(pending.job, { state: "error", error: error instanceof Error ? error.message : "PDF 翻译失败" });
@@ -232,6 +251,8 @@ export async function startTranslatePdfAction(paperId: string, options?: { mode?
   const configuredMode = process.env.PDF_TRANSLATION_MODE;
   const mode: TranslationMode = options?.mode
     ?? (configuredMode === "hunyuan" ? "hunyuan" : "local");
+  const ownerId = authEnabled() ? (await currentMember())?.id ?? null : null;
+  if (authEnabled() && !ownerId) throw new Error("请先登录");
   const paper = await getPaper(paperId);
   if (!paper?.pdf_source) throw new Error("找不到论文 PDF");
   const variants = validTranslationVariants(paper.ai_values, paper.pdf_source);
@@ -254,14 +275,16 @@ export async function startTranslatePdfAction(paperId: string, options?: { mode?
   }
   const existing = jobs.get(paperId);
   if (existing?.state === "running") return { ...existing };
+  if (mode === "hunyuan") await consumeAiQuota();
   const job = status("running");
   job.stage = "排队中";
   jobs.set(paperId, job);
-  queue.push({ paperId, pdfSource: paper.pdf_source, job, mode });
+  queue.push({ paperId, pdfSource: paper.pdf_source, ownerId, job, mode });
   void drainTranslationQueue();
   return { ...job };
 }
 
 export async function getTranslatePdfStatusAction(paperId: string): Promise<TranslationStatus> {
+  if (!(await getPaper(paperId))) throw new Error("找不到论文");
   return { ...(jobs.get(paperId) ?? status("idle")) };
 }

@@ -353,6 +353,7 @@ export async function parseFromPdf(
   pdfSource: string,
   pdfBuffer?: ArrayBuffer,
   useAi = false,
+  expectedPaperId?: string,
 ): Promise<ParsedPaperFields> {
   const fallback: ParsedPaperFields = {
     title: "",
@@ -370,7 +371,7 @@ export async function parseFromPdf(
   let text = "";
   try {
     const buffer = pdfBuffer ?? await (async () => {
-      const response = await fetchPaperFile(pdfSource);
+      const response = await fetchPaperFile(pdfSource, undefined, expectedPaperId);
       if (!response.ok) throw new Error(`PDF 下载失败 (${response.status})`);
       return response.arrayBuffer();
     })();

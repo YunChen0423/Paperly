@@ -3,7 +3,7 @@ import { TABLES } from "@/lib/db/schema";
 import type { Highlight, HighlightInput } from "@/types/highlight";
 
 export async function getHighlight(id: string): Promise<Highlight | null> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.highlights)
     .select("*")
@@ -14,7 +14,7 @@ export async function getHighlight(id: string): Promise<Highlight | null> {
 }
 
 export async function listHighlights(paperId: string): Promise<Highlight[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.highlights)
     .select("*")
@@ -27,7 +27,7 @@ export async function listHighlights(paperId: string): Promise<Highlight[]> {
 
 export async function listCardHighlightTexts(ids: string[]): Promise<Record<string, string>> {
   if (ids.length === 0) return {};
-  const client = getServerClient();
+  const client = await getServerClient();
   const texts: Record<string, string> = {};
   for (let offset = 0; offset < ids.length; offset += 80) {
     const { data, error } = await client.from(TABLES.highlights).select("id,text").in("id", ids.slice(offset, offset + 80));
@@ -38,7 +38,7 @@ export async function listCardHighlightTexts(ids: string[]): Promise<Record<stri
 }
 
 export async function createHighlight(input: HighlightInput): Promise<Highlight> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.highlights)
     .insert({
@@ -58,7 +58,7 @@ export async function updateHighlight(
   id: string,
   input: Partial<Pick<Highlight, "text" | "note" | "page" | "position">>,
 ): Promise<Highlight> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.highlights)
     .update(input)
@@ -70,7 +70,7 @@ export async function updateHighlight(
 }
 
 export async function deleteHighlight(id: string): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { error } = await client.from(TABLES.highlights).delete().eq("id", id);
   if (error) throw new Error(error.message);
 }

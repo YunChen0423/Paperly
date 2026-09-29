@@ -8,7 +8,7 @@ function mapPaperRow(row: PaperRow, projectIds: string[]): Paper {
 }
 
 async function fetchProjectLinks(): Promise<Map<string, string[]>> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client.from(TABLES.paperProjects).select("*");
   if (error) throw new Error(error.message);
 
@@ -22,7 +22,7 @@ async function fetchProjectLinks(): Promise<Map<string, string[]>> {
 }
 
 async function fetchProjectIds(paperId: string): Promise<string[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.paperProjects)
     .select("project_id")
@@ -32,7 +32,7 @@ async function fetchProjectIds(paperId: string): Promise<string[]> {
 }
 
 export async function listPapers(): Promise<Paper[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const [{ data: rows, error }, links] = await Promise.all([
     client.from(TABLES.papers).select("*").order("created_at", { ascending: false }),
     fetchProjectLinks(),
@@ -43,7 +43,7 @@ export async function listPapers(): Promise<Paper[]> {
 }
 
 export async function getPaper(id: string): Promise<Paper | null> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const [{ data: row, error }, projectIds] = await Promise.all([
     client.from(TABLES.papers).select("*").eq("id", id).maybeSingle(),
     fetchProjectIds(id),
@@ -68,7 +68,7 @@ export async function findDuplicatePaper(input: {
   website_url: string | null;
   pdf_source?: string | null;
 }): Promise<Pick<Paper, "id" | "title" | "created_at"> | null> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.papers)
     .select("id,title,created_at,website_url,pdf_source")
@@ -85,7 +85,7 @@ export async function findDuplicatePaper(input: {
 }
 
 export async function createPaper(input: PaperInput): Promise<Paper> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const insert: Partial<PaperRow> = {
     ...(input.id ? { id: input.id } : {}),
     title: input.title,
@@ -120,7 +120,7 @@ export async function updatePaper(
   id: string,
   input: Partial<PaperInput>,
 ): Promise<Paper> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const patch: Partial<PaperRow> = {};
   if (input.title !== undefined) patch.title = input.title;
   if (input.chinese_title !== undefined) patch.chinese_title = input.chinese_title;
@@ -156,7 +156,7 @@ export async function setPaperProjects(
   paperId: string,
   projectIds: string[],
 ): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   await client.from(TABLES.paperProjects).delete().eq("paper_id", paperId);
 
   if (projectIds.length > 0) {
@@ -174,7 +174,7 @@ export async function setPaperProjects(
  * 卡片本体保留（失去回跳来源）。
  */
 export async function deletePaper(id: string): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { error } = await client.from(TABLES.papers).delete().eq("id", id);
   if (error) throw new Error(error.message);
 }

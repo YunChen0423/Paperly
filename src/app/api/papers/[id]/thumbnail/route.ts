@@ -22,7 +22,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 
   let directory: string | undefined;
   try {
-    const response = await fetchPaperFile(paper.pdf_source, { signal: AbortSignal.timeout(20000) });
+    const response = await fetchPaperFile(paper.pdf_source, { signal: AbortSignal.timeout(20000) }, id);
     if (!response.ok || Number(response.headers.get("content-length") || 0) > 50_000_000) throw new Error("PDF 不可读取或过大");
     const bytes = await response.arrayBuffer();
     if (bytes.byteLength > 50_000_000) throw new Error("PDF 过大");
@@ -59,7 +59,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       .webp({ quality: 78 }).toBuffer();
     const url = await uploadPaperFile(id, "auto-cover", thumbnail, "image/webp");
     await updatePaper(id, { ai_values: { ...paper.ai_values, __thumbnail_url: url } });
-    return new NextResponse(new Uint8Array(thumbnail), { headers: { "Content-Type": "image/webp", "Cache-Control": "public, max-age=86400" } });
+    return new NextResponse(new Uint8Array(thumbnail), { headers: { "Content-Type": "image/webp", "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.warn("无法生成论文代表图片", id, error);
     return new NextResponse(null, { status: 503 });

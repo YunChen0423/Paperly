@@ -3,7 +3,7 @@ import { TABLES, type ProjectRow } from "@/lib/db/schema";
 import type { Project, ProjectInput } from "@/types/project";
 
 export async function listProjects(): Promise<Project[]> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.projects)
     .select("*")
@@ -13,7 +13,7 @@ export async function listProjects(): Promise<Project[]> {
 }
 
 export async function getProject(id: string): Promise<Project | null> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.projects)
     .select("*")
@@ -24,7 +24,7 @@ export async function getProject(id: string): Promise<Project | null> {
 }
 
 export async function createProject(input: ProjectInput): Promise<Project> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { data, error } = await client
     .from(TABLES.projects)
     .insert({ name: input.name, description: input.description ?? null })
@@ -38,7 +38,7 @@ export async function updateProject(
   id: string,
   input: Partial<ProjectInput>,
 ): Promise<Project> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const patch: Partial<ProjectRow> = {};
   if (input.name !== undefined) patch.name = input.name;
   if (input.description !== undefined) patch.description = input.description;
@@ -54,7 +54,7 @@ export async function updateProject(
 }
 
 export async function deleteProject(id: string): Promise<void> {
-  const client = getServerClient();
+  const client = await getServerClient();
   const { error } = await client.from(TABLES.projects).delete().eq("id", id);
   if (error) throw new Error(error.message);
 }

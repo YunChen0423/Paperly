@@ -29,7 +29,7 @@ export async function buildPaperContext(
 
   if (paper.pdf_source) {
     try {
-      const text = await extractPdfText(paper.pdf_source);
+      const text = await extractPdfText(paper.pdf_source, paper.id);
       parts.push(`论文正文（节选）：\n${text.slice(0, MAX_PDF_TEXT)}`);
     } catch {
       // 正文提取失败时降级为仅元数据

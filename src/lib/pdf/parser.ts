@@ -8,8 +8,8 @@ export type PdfMetadata = {
   pageTitle?: string;
 };
 
-async function fetchPdfBuffer(source: string): Promise<ArrayBuffer> {
-  const response = await fetchPaperFile(source);
+async function fetchPdfBuffer(source: string, expectedPaperId?: string): Promise<ArrayBuffer> {
+  const response = await fetchPaperFile(source, undefined, expectedPaperId);
   if (!response.ok) {
     throw new Error(`PDF 下载失败 (${response.status})`);
   }
@@ -137,8 +137,8 @@ export async function extractPdfMetadataFromBuffer(
  * 从 PDF 源（远程 URL 或 Storage 公开 URL）提取全文文本。
  * 用于 AI 分析与元数据解析，失败时由调用方降级处理。
  */
-export async function extractPdfText(source: string): Promise<string> {
-  const buffer = await fetchPdfBuffer(source);
+export async function extractPdfText(source: string, expectedPaperId?: string): Promise<string> {
+  const buffer = await fetchPdfBuffer(source, expectedPaperId);
   return extractPdfTextFromBuffer(buffer);
 }
 

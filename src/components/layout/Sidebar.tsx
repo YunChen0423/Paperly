@@ -9,8 +9,10 @@ import {
   Settings,
   PanelLeftClose,
   PanelLeftOpen,
+  LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { signOutAction } from "@/app/login/actions";
 
 const mainItems = [
   { href: "/library", label: "Library", icon: Library },
@@ -18,7 +20,7 @@ const mainItems = [
   { href: "/projects", label: "Projects", icon: Folder },
 ];
 
-export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+export function Sidebar({ collapsed, onToggle, showLogout }: { collapsed: boolean; onToggle: () => void; showLogout: boolean }) {
   const pathname = usePathname();
 
   const isActive = (href: string) =>
@@ -63,6 +65,12 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
           <Settings className="h-4 w-4" />
           {!collapsed && "Settings"}
         </Link>
+        {showLogout && <form action={signOutAction}>
+          <button type="submit" title={collapsed ? "退出登录" : undefined} aria-label={collapsed ? "退出登录" : undefined}
+            className={cn("mt-1 flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground", collapsed && "justify-center")}>
+            <LogOut className="h-4 w-4" />{!collapsed && "退出登录"}
+          </button>
+        </form>}
       </nav>
     </aside>
   );

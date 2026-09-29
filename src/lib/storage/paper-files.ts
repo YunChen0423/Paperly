@@ -2,6 +2,7 @@ import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getServerClient } from "@/lib/db/client";
+import { authEnabled } from "@/lib/auth/server";
 
 export type PaperFileKind = "original" | "translation" | "translation-local" | "translation-hunyuan" | "cover" | "auto-cover";
 
@@ -40,7 +41,8 @@ export async function uploadPaperFile(paperId: string, kind: PaperFileKind, byte
     await client(config).send(new PutObjectCommand({ Bucket: config.bucket, Key: objectKey(paperId, kind), Body: body, ContentType: contentType }));
     return paperFileUrl(paperId, kind);
   }
-  const storage = getServerClient().storage.from("pdfs");
+  if (authEnabled()) throw new Error("多账号模式需要配置私有 R2 文件存储");
+  const storage = (await getServerClient()).storage.from("pdfs");
   const legacyKey = kind === "original" ? `${paperId}.pdf` :
     kind === "translation" ? `translations/${paperId}.pdf` :
     kind === "translation-local" ? `translations/local/${paperId}.pdf` :
@@ -58,11 +60,14 @@ export async function signedPaperFileUrl(paperId: string, kind: PaperFileKind): 
   return getSignedUrl(client(config), new GetObjectCommand({ Bucket: config.bucket, Key: objectKey(paperId, kind) }), { expiresIn: 3600 });
 }
 
-export async function readablePaperFileUrl(source: string): Promise<string> {
+export async function readablePaperFileUrl(source: string, expectedPaperId?: string): Promise<string> {
   const match = /^\/api\/papers\/([0-9a-f-]{36})\/files\/(original|translation|translation-local|translation-hunyuan|cover|auto-cover)$/i.exec(source);
+  if (match && authEnabled() && match[1] !== expectedPaperId) {
+    throw new Error("文件与当前论文不匹配");
+  }
   return match ? signedPaperFileUrl(match[1], match[2] as PaperFileKind) : source;
 }
 
-export async function fetchPaperFile(source: string, init?: RequestInit): Promise<Response> {
-  return fetch(await readablePaperFileUrl(source), init);
+export async function fetchPaperFile(source: string, init?: RequestInit, expectedPaperId?: string): Promise<Response> {
+  return fetch(await readablePaperFileUrl(source, expectedPaperId), init);
 }

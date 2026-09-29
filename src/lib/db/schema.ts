@@ -3,6 +3,7 @@ import type { FieldDefinitionType } from "@/types/ai-field";
 import type { HighlightPosition } from "@/types/highlight";
 
 export const TABLES = {
+  appMembers: "app_members",
   papers: "papers",
   projects: "projects",
   highlights: "highlights",
@@ -14,6 +15,7 @@ export const TABLES = {
 
 export type PaperRow = {
   id: string;
+  owner_id: string | null;
   title: string;
   chinese_title: string | null;
   website_url: string | null;
@@ -31,6 +33,7 @@ export type PaperRow = {
 
 export type ProjectRow = {
   id: string;
+  owner_id: string | null;
   name: string;
   description: string | null;
   created_at: string;
@@ -39,6 +42,7 @@ export type ProjectRow = {
 
 export type HighlightRow = {
   id: string;
+  owner_id: string | null;
   paper_id: string;
   text: string;
   page: number;
@@ -49,6 +53,7 @@ export type HighlightRow = {
 
 export type KnowledgeCardRow = {
   id: string;
+  owner_id: string | null;
   title: string;
   content: string;
   paper_id: string | null;
@@ -62,6 +67,7 @@ export type KnowledgeCardRow = {
 
 export type FieldDefinitionRow = {
   id: string;
+  owner_id: string | null;
   name: string;
   prompt: string;
   type: FieldDefinitionType;
@@ -74,11 +80,26 @@ export type FieldDefinitionRow = {
 export type PaperProjectRow = {
   paper_id: string;
   project_id: string;
+  owner_id: string | null;
 };
 
 export type KnowledgeCardProjectRow = {
   knowledge_card_id: string;
   project_id: string;
+  owner_id: string | null;
+};
+
+export type AppMemberRow = {
+  user_id: string;
+  role: "owner" | "member";
+  active: boolean;
+  created_at: string;
+};
+
+export type AiDailyUsageRow = {
+  user_id: string;
+  usage_day: string;
+  call_count: number;
 };
 
 type TableOf<Row> = {
@@ -91,6 +112,8 @@ type TableOf<Row> = {
 export type Database = {
   public: {
     Tables: {
+      app_members: TableOf<AppMemberRow>;
+      ai_daily_usage: TableOf<AiDailyUsageRow>;
       papers: TableOf<PaperRow>;
       projects: TableOf<ProjectRow>;
       highlights: TableOf<HighlightRow>;
@@ -100,6 +123,8 @@ export type Database = {
       knowledge_card_projects: TableOf<KnowledgeCardProjectRow>;
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      consume_ai_quota: { Args: Record<string, never>; Returns: boolean };
+    };
   };
 };

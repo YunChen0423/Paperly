@@ -9,6 +9,9 @@ export type GenerateOptions = {
   thinking?: "disabled" | "enabled";
 };
 
+import { authEnabled } from "@/lib/auth/server";
+import { getServerClient } from "@/lib/db/client";
+
 function safeModelText(value: string): string {
   // PDF text layers occasionally contain lone UTF-16 surrogates or control
   // characters. Some OpenAI-compatible gateways reject those even though
@@ -23,6 +26,13 @@ function safeModelText(value: string): string {
  * OpenAI 兼容的统一文本生成入口。所有 AI 调用都应经由本函数，
  * 避免 UI / 业务层直接接触模型 API 与 Secret。
  */
+export async function consumeAiQuota(): Promise<void> {
+  if (!authEnabled()) return;
+  const client = await getServerClient();
+  const { error } = await client.rpc("consume_ai_quota", {});
+  if (error) throw new Error("今日 AI 使用额度已用完，或账号没有使用权限");
+}
+
 export async function generateText(
   messages: ChatMessage[],
   options: GenerateOptions = {},
@@ -38,6 +48,8 @@ export async function generateText(
   );
   const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
 
+  await consumeAiQuota();
+
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -49,7 +61,7 @@ export async function generateText(
       messages: messages.map((message) => ({ ...message, content: safeModelText(message.content) })),
       temperature: options.temperature ?? 0.3,
       ...(options.thinking && baseUrl.includes("api.deepseek.com") ? { thinking: { type: options.thinking } } : {}),
-      ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+      max_tokens: options.maxTokens ?? 1200,
     }),
   });
 

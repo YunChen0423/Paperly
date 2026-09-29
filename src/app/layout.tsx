@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { AppShell } from "@/components/layout/AppShell";
+import { authEnabled } from "@/lib/auth/server";
 
 export const metadata: Metadata = {
   title: "Paperly",
@@ -13,7 +14,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <body className="min-h-screen antialiased">
-        <AppShell>{children}</AppShell>
+        <AppShell showLogout={authEnabled()}>{children}</AppShell>
       </body>
     </html>
   );

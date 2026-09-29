@@ -29,7 +29,7 @@ export function AddPaperDialog() {
   const [resultMessage, setResultMessage] = useState<string | null>(null);
   const [duplicates, setDuplicates] = useState<{ id: string; title: string; addedAt: string }[]>([]);
   const [duplicateDialogOpen, setDuplicateDialogOpen] = useState(false);
-  const [useAi, setUseAi] = useState(false);
+  const [useAi, setUseAi] = useState(true);
 
   async function submitUrl() {
     if (!url.trim()) return;
@@ -123,7 +123,10 @@ export function AddPaperDialog() {
 
   return (
     <>
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(nextOpen) => {
+      if (nextOpen) setUseAi(true);
+      setOpen(nextOpen);
+    }}>
       <DialogTrigger asChild>
         <Button>
           <Plus />
@@ -193,7 +196,7 @@ export function AddPaperDialog() {
           <span>仅在规则识别仍有缺失时使用 AI 兜底（会消耗 API 额度）</span>
         </label>
         <p className="text-xs text-muted-foreground">
-          默认不调用 AI：扫描 PDF 首页标题及前 8 页的可提取文字，识别来源、日期、类型与已有的中文标题。原文没有中文标题时，规则无法可靠翻译，会明确标为待补充。
+          默认先按规则识别；仍有缺失时才调用 AI 补全。取消勾选则只使用规则，不消耗 AI 额度。
         </p>
         {duplicates.length > 0 && (
           <div role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">

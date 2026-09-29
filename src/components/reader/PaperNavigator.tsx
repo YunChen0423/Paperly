@@ -51,16 +51,15 @@ export function PaperNavigator({ document, paperId, title, page, savedFramework,
   const entries = outline?.entries ?? [];
   const active = [...entries].reverse().find(entry => entry.page <= page)?.id;
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  let hiddenBelowLevel: number | null = null;
-  const visible = entries.filter(entry => {
-    if (normalizedQuery) return entry.title.toLocaleLowerCase().includes(normalizedQuery);
-    if (hiddenBelowLevel !== null) {
-      if (entry.level > hiddenBelowLevel) return false;
-      hiddenBelowLevel = null;
-    }
-    if (collapsed.has(entry.id)) hiddenBelowLevel = entry.level;
-    return true;
-  });
+  const visible = normalizedQuery
+    ? entries.filter(entry => entry.title.toLocaleLowerCase().includes(normalizedQuery))
+    : entries.reduce<{ items: OutlineEntry[]; hiddenBelowLevel: number | null }>((state, entry) => {
+      if (state.hiddenBelowLevel !== null && entry.level > state.hiddenBelowLevel) return state;
+      return {
+        items: [...state.items, entry],
+        hiddenBelowLevel: collapsed.has(entry.id) ? entry.level : null,
+      };
+    }, { items: [], hiddenBelowLevel: null }).items;
   const jump = (entry: Pick<OutlineEntry, "page" | "top"> & { title?: string }) => { onNavigate(entry); setOpen(false); };
   const toggleSection = (id: string) => setCollapsed(current => {
     const next = new Set(current);
