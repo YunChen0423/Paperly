@@ -2,6 +2,11 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function proxy(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  if (path === "/api/health") {
+    return NextResponse.next({ request });
+  }
+
   if (process.env.PAPERLY_AUTH_ENABLED !== "true") {
     return process.env.NODE_ENV === "production"
       ? new NextResponse("Authentication is not configured", { status: 503 })
@@ -24,7 +29,6 @@ export async function proxy(request: NextRequest) {
     },
   );
 
-  const path = request.nextUrl.pathname;
   const publicPath = path === "/login" || path.startsWith("/auth/");
   const { data } = await supabase.auth.getClaims();
   const userId = data?.claims?.sub;
