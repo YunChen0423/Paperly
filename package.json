@@ -8,6 +8,8 @@
     "prebuild": "node scripts/sync-pdf-worker.mjs",
     "build": "next build",
     "start": "next start",
+    "translator:serve": "OLLAMA_MODELS=$PWD/.local-ollama/models $PWD/.local-ollama/Ollama.app/Contents/Resources/ollama serve",
+    "translator:models": "OLLAMA_MODELS=$PWD/.local-ollama/models $PWD/.local-ollama/Ollama.app/Contents/Resources/ollama list",
     "lint": "next lint",
     "typecheck": "tsc --noEmit"
   },

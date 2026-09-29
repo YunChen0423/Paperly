@@ -19,6 +19,7 @@ async function fetchPdfBuffer(source: string): Promise<ArrayBuffer> {
 export type ParsedPdfContent = {
   text: string;
   meta: PdfMetadata;
+  pages: string[];
 };
 
 function dedupeRepeatedLine(value: string): string {
@@ -99,6 +100,7 @@ export async function parsePdfBuffer(
 
     return {
       text: pages.join("\n\n"),
+      pages,
       meta: {
         title: info.Title,
         pageTitle,

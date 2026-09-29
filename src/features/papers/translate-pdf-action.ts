@@ -1,13 +1,75 @@
 "use server";
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { getPaper, updatePaper } from "./paper-service";
 import { fetchPaperFile, uploadPaperFile } from "@/lib/storage/paper-files";
+import { extractPdfTextFromBuffer } from "@/lib/pdf/parser";
+import { encodeTranslationVariants, validTranslationVariants, type TranslationMode } from "./translation-cache";
 
 const MAX_PDF_BYTES = 50_000_000;
+export type { TranslationMode } from "./translation-cache";
+
+function translationConfig(mode: TranslationMode) {
+  const local = mode === "local";
+  const model = local
+    ? process.env.PDF_TRANSLATION_LOCAL_MODEL || "qwen3:8b"
+    : process.env.HUNYUAN_MODEL || "hy-mt2-pro";
+  const baseUrl = (local
+    ? process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434"
+    : process.env.HUNYUAN_BASE_URL || "https://tokenhub.tencentmaas.com/v1"
+  ).replace(/\/$/, "");
+  const apiKey = local
+    ? "ollama"
+    : process.env.HUNYUAN_API_KEY;
+  if (!local && !apiKey) throw new Error("尚未配置混元翻译，请在 .env.local 中填写 HUNYUAN_API_KEY。");
+  const engine = local ? "ollama" : "hunyuan";
+  const fingerprint = `${engine}-academic-v1-${createHash("sha256").update(`${baseUrl}|${model}`).digest("hex").slice(0, 12)}`;
+  return { model, baseUrl, apiKey, fingerprint };
+}
+
+async function ensureLocalTranslator(): Promise<void> {
+  const baseUrl = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/$/, "");
+  const ready = async () => {
+    try {
+      const response = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(1500) });
+      return response.ok;
+    } catch { return false; }
+  };
+  if (await ready()) return;
+
+  const root = process.cwd();
+  const bundled = join(root, ".local-ollama", "Ollama.app", "Contents", "Resources", "ollama");
+  const executable = existsSync(bundled) ? bundled : "ollama";
+  const server = spawn(executable, ["serve"], {
+    cwd: root,
+    detached: true,
+    env: { ...process.env, OLLAMA_HOST: baseUrl, OLLAMA_MODELS: join(root, ".local-ollama", "models") },
+    stdio: "ignore",
+  });
+  // Missing local binaries surface as the actionable timeout error below
+  // instead of becoming an unhandled child-process error.
+  server.on("error", () => {});
+  server.unref();
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (await ready()) return;
+  }
+  throw new Error("本地 Qwen 服务未启动。请运行 npm run translator:serve 后重试。");
+}
+
+async function assertChineseTranslation(bytes: Buffer): Promise<void> {
+  const text = await extractPdfTextFromBuffer(Uint8Array.from(bytes).buffer);
+  const han = text.match(/[\u3400-\u9fff]/g)?.length ?? 0;
+  const latin = text.match(/[A-Za-z]/g)?.length ?? 0;
+  if (han < 100 || han / Math.max(1, han + latin) < 0.12) {
+    throw new Error("翻译器未返回有效中文译文。请检查所选模型和服务状态；旧译文未被覆盖。");
+  }
+}
 
 export type TranslationStatus = {
   state: "idle" | "running" | "ready" | "error";
@@ -19,7 +81,7 @@ export type TranslationStatus = {
   error: string | null;
 };
 
-type PendingTranslation = { paperId: string; pdfSource: string; job: TranslationStatus };
+type PendingTranslation = { paperId: string; pdfSource: string; job: TranslationStatus; mode: TranslationMode };
 const jobStore = globalThis as typeof globalThis & {
   __paperlyTranslationJobs?: Map<string, TranslationStatus>;
   __paperlyTranslationQueue?: PendingTranslation[];
@@ -32,27 +94,49 @@ function status(state: TranslationStatus["state"]): TranslationStatus {
   return { state, progress: 0, stage: "", current: null, total: null, url: null, error: null };
 }
 
-function runOfflineTranslator(input: string, outputDirectory: string, onProgress: (progress: { progress: number; stage: string; current: number | null; total: number | null }) => void): Promise<void> {
+function runTranslator(input: string, outputDirectory: string, mode: TranslationMode, onProgress: (progress: { progress: number; stage: string; current: number | null; total: number | null }) => void): Promise<void> {
   const root = process.cwd();
   const python = join(root, ".venv-pdf2zh", "bin", "python");
   const wrapper = join(root, "scripts", "pdf2zh-local.py");
+  const config = translationConfig(mode);
   return new Promise((resolve, reject) => {
-    const child = spawn(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", "argos", "-o", outputDirectory, "-t", "1"], {
+    const service = mode === "local" ? `ollama:${config.model}` : "openai";
+    const threads = mode === "hunyuan" ? "5" : "1";
+    const child = spawn(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", service, "-o", outputDirectory, "-t", threads, "--babeldoc"], {
       cwd: root,
       env: {
         ...process.env,
+        PAPERLY_TRANSLATION_MODE: mode,
+        PAPERLY_TRANSLATION_OUTPUT: join(outputDirectory, "paper-mono.pdf"),
+        PAPERLY_TRANSLATION_RUNTIME_HOME: join(root, ".local-pdf2zh", "runtime-home"),
+        ...(mode === "local" ? { OLLAMA_HOST: config.baseUrl, OLLAMA_MODEL: config.model } : {}),
+        ...(mode === "hunyuan" ? { OPENAI_API_KEY: config.apiKey, OPENAI_BASE_URL: config.baseUrl, OPENAI_MODEL: config.model } : {}),
         XDG_DATA_HOME: join(root, ".local-pdf2zh", "data"),
         XDG_CONFIG_HOME: join(root, ".local-pdf2zh", "config"),
         XDG_CACHE_HOME: join(root, ".local-pdf2zh", "cache"),
+        ARGOS_CHUNK_TYPE: "MINISBD",
       },
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     let pending = "";
+    let diagnosticTail = "";
+    let reportedError = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      // Some pdf2zh translators print their actual provider error to stdout.
+      // Keep only a short in-memory tail; do not forward verbose PDF logs.
+      diagnosticTail = (diagnosticTail + chunk.toString()).slice(-4000);
+    });
     child.stderr?.on("data", (chunk: Buffer) => {
-      pending += chunk.toString();
+      const text = chunk.toString();
+      diagnosticTail = (diagnosticTail + text).slice(-4000);
+      pending += text;
       const lines = pending.split(/\r?\n/);
       pending = lines.pop() ?? "";
       for (const line of lines) {
+        const errorMarker = line.indexOf("PAPERLY_ERROR:");
+        if (errorMarker >= 0) {
+          reportedError = line.slice(errorMarker + "PAPERLY_ERROR:".length).trim();
+        }
         const marker = line.indexOf("PAPERLY_PROGRESS:");
         if (marker < 0) continue;
         try {
@@ -61,20 +145,31 @@ function runOfflineTranslator(input: string, outputDirectory: string, onProgress
         } catch { /* Ignore malformed progress, not the translation itself. */ }
       }
     });
-    const timeout = setTimeout(() => child.kill("SIGTERM"), 15 * 60_000);
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = setTimeout(() => { child.kill("SIGTERM"); killTimer = setTimeout(() => child.kill("SIGKILL"), 5000); }, 30 * 60_000);
     child.on("error", (error) => {
       clearTimeout(timeout);
+      clearTimeout(killTimer);
       reject((error as NodeJS.ErrnoException).code === "ENOENT" ? new Error("本地翻译器未安装；请运行 sh scripts/setup-pdf-translator.sh") : error);
     });
     child.on("exit", (code) => {
       clearTimeout(timeout);
+      clearTimeout(killTimer);
       if (code === 0) resolve();
-      else reject(new Error(code === null ? "PDF 翻译超时" : `PDF 翻译失败（退出码 ${code}）`));
+      else {
+        const paperlyErrors = [...diagnosticTail.matchAll(/PAPERLY_ERROR:([^\r\n]+)/g)];
+        const paperlyError = reportedError || paperlyErrors.at(-1)?.[1];
+        reject(new Error(code === null ? "PDF 翻译超时" : paperlyError || `PDF 翻译失败（退出码 ${code}）`));
+      }
     });
   });
 }
 
-async function translatePdf(paperId: string, pdfSource: string, job: TranslationStatus): Promise<string> {
+async function translatePdf(paperId: string, pdfSource: string, job: TranslationStatus, mode: TranslationMode): Promise<string> {
+  if (mode === "local") {
+    job.stage = "启动本地 Qwen";
+    await ensureLocalTranslator();
+  }
   job.stage = "下载原文";
   const response = await fetchPaperFile(pdfSource, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok || Number(response.headers.get("content-length") || 0) > MAX_PDF_BYTES) throw new Error("PDF 不可读取或超过 50 MB");
@@ -86,15 +181,28 @@ async function translatePdf(paperId: string, pdfSource: string, job: Translation
     const input = join(directory, "paper.pdf");
     await writeFile(input, Buffer.from(bytes));
     job.stage = "解析与翻译 PDF";
-    await runOfflineTranslator(input, directory, (progress) => Object.assign(job, progress));
-    job.stage = "保存译文到 Supabase";
+    await runTranslator(input, directory, mode, (progress) => Object.assign(job, progress));
+    job.stage = "保存译文";
     job.progress = 99;
     const translated = await readFile(join(directory, "paper-mono.pdf"));
     if (translated.byteLength > 100_000_000) throw new Error("译文 PDF 超过 100 MB");
-    const url = await uploadPaperFile(paperId, "translation", translated, "application/pdf");
+    await assertChineseTranslation(translated);
+    const url = await uploadPaperFile(paperId, mode === "local" ? "translation-local" : "translation-hunyuan", translated, "application/pdf");
     const latestPaper = await getPaper(paperId);
     if (!latestPaper) throw new Error("论文已不存在");
-    await updatePaper(paperId, { ai_values: { ...latestPaper.ai_values, __translated_pdf_url: url, __translated_pdf_source: pdfSource } });
+    const variants = validTranslationVariants(latestPaper.ai_values, pdfSource);
+    const completedAt = new Date().toISOString();
+    variants[mode] = { mode, url, source: pdfSource, engine: translationConfig(mode).fingerprint, completedAt };
+    await updatePaper(paperId, { ai_values: {
+      ...latestPaper.ai_values,
+      __translated_pdf_variants: encodeTranslationVariants(variants),
+      __translated_pdf_selected_mode: mode,
+      __translated_pdf_url: url,
+      __translated_pdf_source: pdfSource,
+      __translated_pdf_engine: translationConfig(mode).fingerprint,
+      __translated_pdf_completed_at: completedAt,
+      __translated_pdf_validation: "valid",
+    } });
     return url;
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -108,7 +216,7 @@ async function drainTranslationQueue(): Promise<void> {
     for (let pending = queue.shift(); pending; pending = queue.shift()) {
       pending.job.stage = "下载原文";
       try {
-        const url = await translatePdf(pending.paperId, pending.pdfSource, pending.job);
+        const url = await translatePdf(pending.paperId, pending.pdfSource, pending.job, pending.mode ?? "local");
         Object.assign(pending.job, { state: "ready", progress: 100, stage: "已保存", url });
       } catch (error) {
         Object.assign(pending.job, { state: "error", error: error instanceof Error ? error.message : "PDF 翻译失败" });
@@ -120,19 +228,36 @@ async function drainTranslationQueue(): Promise<void> {
   }
 }
 
-export async function startTranslatePdfAction(paperId: string): Promise<TranslationStatus> {
+export async function startTranslatePdfAction(paperId: string, options?: { mode?: TranslationMode }): Promise<TranslationStatus> {
+  const configuredMode = process.env.PDF_TRANSLATION_MODE;
+  const mode: TranslationMode = options?.mode
+    ?? (configuredMode === "hunyuan" ? "hunyuan" : "local");
   const paper = await getPaper(paperId);
   if (!paper?.pdf_source) throw new Error("找不到论文 PDF");
-  const cached = paper.ai_values.__translated_pdf_url;
-  if (typeof cached === "string" && paper.ai_values.__translated_pdf_source === paper.pdf_source) {
-    return { ...status("ready"), progress: 100, url: cached };
+  const variants = validTranslationVariants(paper.ai_values, paper.pdf_source);
+  const cached = variants[mode];
+  if (cached) {
+    const encoded = encodeTranslationVariants(variants);
+    if (paper.ai_values.__translated_pdf_variants !== encoded || paper.ai_values.__translated_pdf_selected_mode !== mode || paper.ai_values.__translated_pdf_url !== cached.url) {
+      await updatePaper(paperId, { ai_values: {
+        ...paper.ai_values,
+        __translated_pdf_variants: encoded,
+        __translated_pdf_selected_mode: mode,
+        __translated_pdf_url: cached.url,
+        __translated_pdf_source: cached.source,
+        __translated_pdf_engine: cached.engine,
+        __translated_pdf_completed_at: cached.completedAt,
+        __translated_pdf_validation: "valid",
+      } });
+    }
+    return { ...status("ready"), progress: 100, url: cached.url };
   }
   const existing = jobs.get(paperId);
   if (existing?.state === "running") return { ...existing };
   const job = status("running");
   job.stage = "排队中";
   jobs.set(paperId, job);
-  queue.push({ paperId, pdfSource: paper.pdf_source, job });
+  queue.push({ paperId, pdfSource: paper.pdf_source, job, mode });
   void drainTranslationQueue();
   return { ...job };
 }

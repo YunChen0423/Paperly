@@ -1,9 +1,10 @@
 import { getServerClient } from "@/lib/db/client";
 import { TABLES, type PaperRow } from "@/lib/db/schema";
 import type { Paper, PaperInput } from "@/types/paper";
+import { normalizePublicationSource } from "@/lib/papers/publication-source";
 
 function mapPaperRow(row: PaperRow, projectIds: string[]): Paper {
-  return { ...row, project_ids: projectIds };
+  return { ...row, publication_source: normalizePublicationSource(row.publication_source), project_ids: projectIds };
 }
 
 async function fetchProjectLinks(): Promise<Map<string, string[]>> {
@@ -91,7 +92,7 @@ export async function createPaper(input: PaperInput): Promise<Paper> {
     chinese_title: input.chinese_title ?? null,
     website_url: input.website_url ?? null,
     pdf_source: input.pdf_source ?? null,
-    publication_source: input.publication_source ?? null,
+    publication_source: normalizePublicationSource(input.publication_source),
     paper_types: input.paper_types ?? [],
     published_at: input.published_at ?? null,
     keywords: input.keywords ?? [],
@@ -126,7 +127,7 @@ export async function updatePaper(
   if (input.website_url !== undefined) patch.website_url = input.website_url;
   if (input.pdf_source !== undefined) patch.pdf_source = input.pdf_source;
   if (input.publication_source !== undefined)
-    patch.publication_source = input.publication_source;
+    patch.publication_source = normalizePublicationSource(input.publication_source);
   if (input.paper_types !== undefined) patch.paper_types = input.paper_types;
   if (input.published_at !== undefined) patch.published_at = input.published_at;
   if (input.keywords !== undefined) patch.keywords = input.keywords;

@@ -37,7 +37,10 @@ export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, on
     return () => {
       cancelled = true;
       onDocument?.(null);
-      void task.destroy();
+      // Let child page effects cancel their render tasks before the shared
+      // PDF.js transport is destroyed. Destroying it synchronously can leave
+      // an in-flight getPage call reading a null `sendWithPromise` transport.
+      window.setTimeout(() => { void task.destroy(); }, 0);
     };
   }, [url, onDocument]);
 

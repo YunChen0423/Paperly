@@ -9,6 +9,16 @@ export type GenerateOptions = {
   thinking?: "disabled" | "enabled";
 };
 
+function safeModelText(value: string): string {
+  // PDF text layers occasionally contain lone UTF-16 surrogates or control
+  // characters. Some OpenAI-compatible gateways reject those even though
+  // JSON.stringify can represent them, so normalise before building the body.
+  return value
+    .replace(/[\uD800-\uDFFF]/g, "�")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ")
+    .normalize("NFC");
+}
+
 /**
  * OpenAI 兼容的统一文本生成入口。所有 AI 调用都应经由本函数，
  * 避免 UI / 业务层直接接触模型 API 与 Secret。
@@ -36,7 +46,7 @@ export async function generateText(
     },
     body: JSON.stringify({
       model,
-      messages,
+      messages: messages.map((message) => ({ ...message, content: safeModelText(message.content) })),
       temperature: options.temperature ?? 0.3,
       ...(options.thinking && baseUrl.includes("api.deepseek.com") ? { thinking: { type: options.thinking } } : {}),
       ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),

@@ -3,6 +3,15 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import { TextLayer, type PDFDocumentProxy } from "pdfjs-dist";
 
+function isPdfLifecycleError(error: unknown, document: PDFDocumentProxy): boolean {
+  if (document.loadingTask.destroyed) return true;
+  if (!(error instanceof Error)) return false;
+  return error.name === "RenderingCancelledException"
+    || error.message.includes("sendWithPromise")
+    || error.message.includes("Worker was destroyed")
+    || error.message.includes("Transport destroyed");
+}
+
 export function ContinuousPDFPage({
   document,
   pageNumber,
@@ -52,8 +61,9 @@ export function ContinuousPDFPage({
     let textLayer: TextLayer | null = null;
     (async () => {
       try {
+        if (cancelled || document.loadingTask.destroyed) return;
         const pdfPage = await document.getPage(pageNumber);
-        if (cancelled) return;
+        if (cancelled || document.loadingTask.destroyed) return;
         const viewport = pdfPage.getViewport({ scale });
         setSize({ width: viewport.width, height: viewport.height });
         layer.replaceChildren();
@@ -77,7 +87,7 @@ export function ContinuousPDFPage({
         await textLayer.render();
         if (!cancelled) onRendered?.(layer, textContainer, pageNumber);
       } catch (error) {
-        if (!cancelled && !(error instanceof Error && error.name === "RenderingCancelledException")) {
+        if (!cancelled && !isPdfLifecycleError(error, document)) {
           console.error("渲染 PDF 页面失败", error);
         }
       }

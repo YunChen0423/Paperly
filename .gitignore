@@ -2,6 +2,7 @@
 /node_modules
 /.venv-pdf2zh
 /.local-pdf2zh
+/.local-ollama
 /.pnp
 .pnp.*
 .yarn/*

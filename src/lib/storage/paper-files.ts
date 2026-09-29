@@ -3,7 +3,7 @@ import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getServerClient } from "@/lib/db/client";
 
-export type PaperFileKind = "original" | "translation" | "cover" | "auto-cover";
+export type PaperFileKind = "original" | "translation" | "translation-local" | "translation-hunyuan" | "cover" | "auto-cover";
 
 const r2Variables = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"] as const;
 let r2Client: S3Client | undefined;
@@ -29,7 +29,7 @@ export function paperFileUrl(paperId: string, kind: PaperFileKind): string {
 }
 
 function objectKey(paperId: string, kind: PaperFileKind): string {
-  const suffix = kind === "original" || kind === "translation" ? "pdf" : "webp";
+  const suffix = kind === "original" || kind.startsWith("translation") ? "pdf" : "webp";
   return `papers/${paperId}/${kind}.${suffix}`;
 }
 
@@ -43,6 +43,8 @@ export async function uploadPaperFile(paperId: string, kind: PaperFileKind, byte
   const storage = getServerClient().storage.from("pdfs");
   const legacyKey = kind === "original" ? `${paperId}.pdf` :
     kind === "translation" ? `translations/${paperId}.pdf` :
+    kind === "translation-local" ? `translations/local/${paperId}.pdf` :
+    kind === "translation-hunyuan" ? `translations/hunyuan/${paperId}.pdf` :
     kind === "cover" ? `thumbnails/manual/${paperId}.webp` : `thumbnails/${paperId}.webp`;
   const { error } = await storage.upload(legacyKey, body, { contentType, upsert: kind !== "original" });
   if (error) throw error;
@@ -57,7 +59,7 @@ export async function signedPaperFileUrl(paperId: string, kind: PaperFileKind): 
 }
 
 export async function readablePaperFileUrl(source: string): Promise<string> {
-  const match = /^\/api\/papers\/([0-9a-f-]{36})\/files\/(original|translation|cover|auto-cover)$/i.exec(source);
+  const match = /^\/api\/papers\/([0-9a-f-]{36})\/files\/(original|translation|translation-local|translation-hunyuan|cover|auto-cover)$/i.exec(source);
   return match ? signedPaperFileUrl(match[1], match[2] as PaperFileKind) : source;
 }
 

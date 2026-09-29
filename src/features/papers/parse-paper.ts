@@ -5,6 +5,7 @@ import {
   type PdfMetadata,
 } from "@/lib/pdf/parser";
 import { fetchPaperFile } from "@/lib/storage/paper-files";
+import { conferenceFromText, normalizePublicationSource } from "@/lib/papers/publication-source";
 
 const IMPORT_SCAN_PAGES = 8;
 
@@ -28,6 +29,8 @@ function websiteFromText(text: string): string | null {
 }
 
 function publicationFromText(text: string): string | null {
+  const conference = conferenceFromText(text);
+  if (conference) return conference;
   const match = text.match(
     /\b(IASDR|ServDes|CHI|DIS|CSCW|UIST|IUI|FAccT|NeurIPS|ICML|ICLR|ACL|EMNLP|CVPR|ICCV|ECCV|SIGGRAPH)\s+(20\d{2})\b/i,
   );
@@ -183,7 +186,7 @@ async function tryAiMetadata(
       website_url: validWebsite(obj.website_url) ?? fallback.website_url,
       publication_source:
         !fallback.publication_source && typeof obj.publication_source === "string" && obj.publication_source
-          ? obj.publication_source
+          ? normalizePublicationSource(obj.publication_source)
           : fallback.publication_source,
       published_at:
         !fallback.published_at && typeof obj.published_at === "string" && obj.published_at
@@ -307,7 +310,7 @@ export async function parseFromUrl(
     getMetaContent(html, ["citation_abstract", "description", "og:description"]) ?? "";
 
   fallback.title = title;
-  fallback.publication_source = publicationSource;
+  fallback.publication_source = normalizePublicationSource(publicationSource);
   fallback.published_at = publishedAt;
   fallback.keywords = keywords;
 
