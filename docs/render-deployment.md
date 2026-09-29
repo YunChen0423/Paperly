@@ -57,3 +57,23 @@ After Render assigns the service URL, set the same origin in Supabase Auth:
 
 Changing to a custom domain later requires updating `NEXT_PUBLIC_SITE_URL`, the
 Supabase Site URL, and the redirect allow list, followed by a new deployment.
+
+Paperly's first-time and password-reset flow uses a six-digit email OTP instead
+of a clickable email link. In Authentication > Email Templates, edit the Magic
+Link template so the message displays `{{ .Token }}`. Keep the template free of
+`{{ .ConfirmationURL }}` if users should only enter a code in Paperly.
+
+The built-in Supabase mailer is only suitable for initial testing and has a very
+low project-wide send limit. Configure Authentication > Emails > SMTP Settings
+before inviting users. For small-scale testing before buying a domain, a
+dedicated QQ Mail account can provide SMTP after its SMTP authorization code is
+enabled:
+
+- Host: `smtp.qq.com`
+- Port: `465`
+- Username: the complete QQ email address
+- Password: the QQ Mail SMTP authorization code (not the account password)
+- Sender email: the same QQ email address
+- Sender name: `Paperly`
+
+Do not commit the SMTP key or paste it into Render; Supabase owns this setting.
