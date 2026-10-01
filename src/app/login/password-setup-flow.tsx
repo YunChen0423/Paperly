@@ -64,13 +64,13 @@ export function PasswordSetupFlow() {
       className="w-full rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60">
       {pending ? "正在发送…" : "发送邮箱验证码"}
     </button> : <>
-      <p className="text-sm text-muted-foreground">验证码已发送，请输入邮件中的 6 位数字。</p>
+      <p className="text-sm text-muted-foreground">验证码已发送，请输入邮件中的完整数字验证码。</p>
       <label htmlFor="setup-token" className="block text-sm font-medium">邮箱验证码</label>
       <input id="setup-token" type="text" required inputMode="numeric" autoComplete="one-time-code"
-        pattern="[0-9]{6}" maxLength={6} value={token} disabled={pending}
-        onChange={(event) => setToken(event.target.value.replace(/\D/g, "").slice(0, 6))}
+        pattern="[0-9]{6,12}" maxLength={12} value={token} disabled={pending}
+        onChange={(event) => setToken(event.target.value.replace(/\D/g, "").slice(0, 12))}
         className="w-full rounded-md border bg-background px-3 py-2 text-center text-lg tracking-[0.35em]" />
-      <button type="button" disabled={pending || token.length !== 6} onClick={verifyCode}
+      <button type="button" disabled={pending || token.length < 6} onClick={verifyCode}
         className="w-full rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60">
         {pending ? "正在验证…" : "验证并保存密码"}
       </button>

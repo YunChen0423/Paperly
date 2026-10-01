@@ -83,7 +83,7 @@ export async function verifyPasswordSetupOtp(form: FormData): Promise<PasswordSe
   const password = validPassword(form);
   if (!email) return { ok: false, error: "email" };
   if (password.error) return { ok: false, error: password.error };
-  if (!/^\d{6}$/.test(token)) return { ok: false, error: "code" };
+  if (!/^\d{6,12}$/.test(token)) return { ok: false, error: "code" };
 
   const client = await createUserClient();
   const { data: verified, error: verifyError } = await client.auth.verifyOtp({

@@ -5,7 +5,7 @@
 ## 安全边界
 
 - 受邀账号才有 `app_members` 记录；数据库 RLS 同时要求会员资格和 `owner_id = auth.uid()`。
-- 新邀请在登录页填写邮箱和新密码，验证邮件中的 6 位验证码后才保存密码；`password_set_at` 为空时，Proxy 与 RLS 都拒绝资料访问。
+- 新邀请在登录页填写邮箱和新密码，验证邮件中的完整数字验证码后才保存密码；`password_set_at` 为空时，Proxy 与 RLS 都拒绝资料访问。
 - 部署密码登录版本后，运行 `node scripts/require-password-setup.mjs --apply`，让已有会员完成一次密码设置。
 - 普通页面、Server Actions 和文件接口使用用户会话。仅离线脚本与已授权的后台翻译任务使用服务角色；该密钥不进入浏览器。
 - 旧 Supabase 公共 PDF 必须迁移并关闭 bucket 的公开访问，才能完成文件隔离。R2 bucket 保持私有；文件由 Paperly 服务端按用户权限转发。
