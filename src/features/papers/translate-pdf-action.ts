@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -105,7 +105,7 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
   const config = translationConfig(mode);
   return new Promise((resolve, reject) => {
     const service = mode === "local" ? `ollama:${config.model}` : "openai";
-    const threads = mode === "hunyuan" ? "5" : "1";
+    const threads = process.env.PDF_TRANSLATION_THREADS || "1";
     const child = spawn(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", service, "-o", outputDirectory, "-t", threads, "--babeldoc"], {
       cwd: root,
       env: {
@@ -150,10 +150,25 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
       }
     });
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const maxRssMb = Number(process.env.PDF_TRANSLATION_MAX_RSS_MB || (process.env.NODE_ENV === "production" ? "320" : "0"));
+    const memoryTimer = maxRssMb > 0 && child.pid
+      ? setInterval(async () => {
+          try {
+            const processStatus = await readFile(`/proc/${child.pid}/status`, "utf8");
+            const rssKb = Number(processStatus.match(/^VmRSS:\s+(\d+)\s+kB$/m)?.[1] || 0);
+            if (rssKb > maxRssMb * 1024 && !reportedError) {
+              reportedError = `PDF 处理需要的内存超过当前实例安全上限（${maxRssMb} MB）；请尝试页数更少的 PDF，或升级 Render 实例。`;
+              child.kill("SIGTERM");
+              killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
+            }
+          } catch { /* /proc is Linux-only; Render provides it in production. */ }
+        }, 1000)
+      : undefined;
     const timeout = setTimeout(() => { child.kill("SIGTERM"); killTimer = setTimeout(() => child.kill("SIGKILL"), 5000); }, 30 * 60_000);
     child.on("error", (error) => {
       clearTimeout(timeout);
       clearTimeout(killTimer);
+      clearInterval(memoryTimer);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         reject(new Error(mode === "hunyuan"
           ? "PDF 翻译运行时未安装；请重新部署服务以完成 Python 依赖安装。"
@@ -165,14 +180,34 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
     child.on("exit", (code) => {
       clearTimeout(timeout);
       clearTimeout(killTimer);
+      clearInterval(memoryTimer);
       if (code === 0) resolve();
       else {
         const paperlyErrors = [...diagnosticTail.matchAll(/PAPERLY_ERROR:([^\r\n]+)/g)];
         const paperlyError = reportedError || paperlyErrors.at(-1)?.[1];
-        reject(new Error(code === null ? "PDF 翻译超时" : paperlyError || `PDF 翻译失败（退出码 ${code}）`));
+        reject(new Error(paperlyError || (code === null ? "PDF 翻译进程被中断" : `PDF 翻译失败（退出码 ${code}）`)));
       }
     });
   });
+}
+
+async function downloadPdf(response: Response, destination: string): Promise<void> {
+  if (!response.body) throw new Error("PDF 响应内容为空");
+  const file = await open(destination, "w");
+  const reader = response.body.getReader();
+  let received = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > MAX_PDF_BYTES) throw new Error("PDF 超过 50 MB");
+      await file.write(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    await file.close();
+  }
 }
 
 async function translatePdf(paperId: string, pdfSource: string, ownerId: string | null, job: TranslationStatus, mode: TranslationMode): Promise<string> {
@@ -180,16 +215,13 @@ async function translatePdf(paperId: string, pdfSource: string, ownerId: string 
     job.stage = "启动本地 Qwen";
     await ensureLocalTranslator();
   }
-  job.stage = "下载原文";
-  const response = await fetchPaperFile(pdfSource, { signal: AbortSignal.timeout(30_000) }, paperId);
-  if (!response.ok || Number(response.headers.get("content-length") || 0) > MAX_PDF_BYTES) throw new Error("PDF 不可读取或超过 50 MB");
-  const bytes = await response.arrayBuffer();
-  if (bytes.byteLength > MAX_PDF_BYTES) throw new Error("PDF 超过 50 MB");
-
   const directory = await mkdtemp(join(tmpdir(), "paperly-translation-"));
   try {
+    job.stage = "下载原文";
+    const response = await fetchPaperFile(pdfSource, { signal: AbortSignal.timeout(30_000) }, paperId);
+    if (!response.ok || Number(response.headers.get("content-length") || 0) > MAX_PDF_BYTES) throw new Error("PDF 不可读取或超过 50 MB");
     const input = join(directory, "paper.pdf");
-    await writeFile(input, Buffer.from(bytes));
+    await downloadPdf(response, input);
     job.stage = "解析与翻译 PDF";
     await runTranslator(input, directory, mode, (progress) => Object.assign(job, progress));
     job.stage = "保存译文";

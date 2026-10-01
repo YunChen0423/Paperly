@@ -35,9 +35,6 @@ def compatible_numpy_fromstring(string, dtype=float, count=-1, sep="", *, like=N
 
 np.fromstring = compatible_numpy_fromstring
 
-import argostranslate.translate
-from argostranslate import sbd as argos_sbd
-
 # pdf2zh 1.x hard-codes its SQLite cache under ~/.cache. Keep all runtime
 # files inside Paperly so sandboxed deployments do not require a writable home.
 runtime_home = os.environ.get("PAPERLY_TRANSLATION_RUNTIME_HOME")
@@ -162,12 +159,21 @@ if os.environ.get("PAPERLY_TRANSLATION_MODE") in {"local", "hunyuan"}:
 
     def local_yadt_config(*args, **kwargs):
         kwargs["disable_rich_text_translate"] = True
+        # The app only consumes the monolingual result. Avoid constructing a
+        # second PDF, and process long papers in small serial chunks so a
+        # 512 MB Render instance does not retain every page's layout at once.
+        kwargs["no_dual"] = True
+        pages_per_part = max(1, min(20, int(os.environ.get("PDF_TRANSLATION_PAGES_PER_PART", "5"))))
+        kwargs["split_strategy"] = _yadt_config.create_max_pages_per_part_split_strategy(pages_per_part)
         return _yadt_config(*args, **kwargs)
 
     pdf2zh_cli.YadtConfig = local_yadt_config
 
 
 def offline_argos_init(self, lang_in, lang_out, model, ignore_cache=False, **_kwargs):
+    import argostranslate.translate
+    from argostranslate import sbd as argos_sbd
+
     translator.BaseTranslator.__init__(self, lang_in, lang_out, model, ignore_cache)
     self.lang_in = self.lang_map.get(lang_in.lower(), lang_in)
     self.lang_out = self.lang_map.get(lang_out.lower(), lang_out)
@@ -176,9 +182,12 @@ def offline_argos_init(self, lang_in, lang_out, model, ignore_cache=False, **_kw
     target = languages.get(self.lang_out)
     if source is None or target is None or source.get_translation(target) is None:
         raise RuntimeError("Argos en→zh model is missing; run sh scripts/setup-pdf-translator.sh")
+    argos_sbd.MiniSBDSentencizer.split_sentences = local_sentence_split
 
 
 def offline_argos_translate(self, text, ignore_cache=False):
+    import argostranslate.translate
+
     languages = {language.code: language for language in argostranslate.translate.get_installed_languages()}
     return languages[self.lang_in].get_translation(languages[self.lang_out]).translate(text)
 
@@ -191,9 +200,6 @@ def local_sentence_split(self, text):
     """Keep Argos fully offline; MiniSBD otherwise downloads a model on first use."""
     sentences = [part.strip() for part in re.split(r"(?<=[.!?。！？])\s+|\n+", text) if part.strip()]
     return sentences or [text]
-
-
-argos_sbd.MiniSBDSentencizer.split_sentences = local_sentence_split
 
 
 def paperly_progress_handler(_config):
