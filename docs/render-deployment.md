@@ -36,6 +36,8 @@ R2_SECRET_ACCESS_KEY
 R2_BUCKET
 
 PDF_TRANSLATION_MODE=hunyuan
+PDF_TRANSLATION_WORKER_URL=https://your-cloud-run-worker.run.app
+PDF_TRANSLATION_WORKER_SECRET=replace-with-a-long-random-secret
 HUNYUAN_API_KEY
 HUNYUAN_BASE_URL=https://tokenhub.tencentmaas.com/v1
 HUNYUAN_MODEL=hy-mt2-pro
@@ -44,6 +46,11 @@ OPENAI_API_KEY
 OPENAI_BASE_URL
 OPENAI_MODEL
 ```
+
+When `PDF_TRANSLATION_WORKER_URL` is configured, high-memory PDF processing runs
+on Cloud Run instead of the Render web instance. See
+[`docs/cloud-run-pdf-worker.md`](./cloud-run-pdf-worker.md). The Hunyuan API key
+can then be removed from Render and kept only on Cloud Run.
 
 The three `NEXT_PUBLIC_*` values are intentionally made available during the
 Docker build. They are browser-visible configuration, not secrets. All service

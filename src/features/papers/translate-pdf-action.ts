@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { getPaper, updatePaper } from "./paper-service";
-import { fetchPaperFile, uploadPaperFile } from "@/lib/storage/paper-files";
+import { fetchPaperFile, paperFileUrl, readablePaperFileUrl, signedPaperUploadUrl, uploadPaperFile } from "@/lib/storage/paper-files";
 import { extractPdfTextFromBuffer } from "@/lib/pdf/parser";
 import { encodeTranslationVariants, validTranslationVariants, type TranslationMode } from "./translation-cache";
 import { authEnabled, currentMember } from "@/lib/auth/server";
@@ -30,9 +30,14 @@ function translationConfig(mode: TranslationMode) {
   const apiKey = local
     ? "ollama"
     : process.env.HUNYUAN_API_KEY;
-  if (!local && !apiKey) throw new Error("尚未配置混元翻译，请在 .env.local 中填写 HUNYUAN_API_KEY。");
+  if (!local && !apiKey && !process.env.PDF_TRANSLATION_WORKER_URL) {
+    throw new Error("尚未配置混元翻译，请填写 HUNYUAN_API_KEY 或 PDF_TRANSLATION_WORKER_URL。");
+  }
   const engine = local ? "ollama" : "hunyuan";
-  const fingerprint = `${engine}-academic-v1-${createHash("sha256").update(`${baseUrl}|${model}`).digest("hex").slice(0, 12)}`;
+  const endpoint = !local && process.env.PDF_TRANSLATION_WORKER_URL
+    ? process.env.PDF_TRANSLATION_WORKER_URL
+    : baseUrl;
+  const fingerprint = `${engine}-academic-v1-${createHash("sha256").update(`${endpoint}|${model}`).digest("hex").slice(0, 12)}`;
   return { model, baseUrl, apiKey, fingerprint };
 }
 
@@ -224,7 +229,80 @@ async function downloadPdf(response: Response, destination: string): Promise<voi
   }
 }
 
+async function runCloudTranslation(
+  paperId: string,
+  pdfSource: string,
+  job: TranslationStatus,
+): Promise<string> {
+  const workerUrl = process.env.PDF_TRANSLATION_WORKER_URL?.replace(/\/$/, "");
+  const workerSecret = process.env.PDF_TRANSLATION_WORKER_SECRET;
+  if (!workerUrl || !workerSecret) throw new Error("Cloud Run 翻译服务配置不完整");
+
+  job.stage = "提交到云端翻译服务";
+  job.progress = 5;
+  const sourceUrl = await readablePaperFileUrl(pdfSource, paperId);
+  const destinationUrl = await signedPaperUploadUrl(paperId, "translation-hunyuan");
+  const response = await fetch(`${workerUrl}/translate`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${workerSecret}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ sourceUrl, destinationUrl }),
+    signal: AbortSignal.timeout(55 * 60_000),
+  });
+  const result = await response.json().catch(() => null) as { error?: string } | null;
+  if (!response.ok) throw new Error(result?.error || `云端 PDF 翻译失败（HTTP ${response.status}）`);
+  job.stage = "云端翻译完成";
+  job.progress = 99;
+  return paperFileUrl(paperId, "translation-hunyuan");
+}
+
+async function saveTranslationResult(
+  paperId: string,
+  pdfSource: string,
+  ownerId: string | null,
+  mode: TranslationMode,
+  url: string,
+): Promise<void> {
+  const completedAt = new Date().toISOString();
+  const translationValues = (aiValues: Record<string, string | string[]>) => {
+    const variants = validTranslationVariants(aiValues, pdfSource);
+    variants[mode] = { mode, url, source: pdfSource, engine: translationConfig(mode).fingerprint, completedAt };
+    return {
+      ...aiValues,
+      __translated_pdf_variants: encodeTranslationVariants(variants),
+      __translated_pdf_selected_mode: mode,
+      __translated_pdf_url: url,
+      __translated_pdf_source: pdfSource,
+      __translated_pdf_engine: translationConfig(mode).fingerprint,
+      __translated_pdf_completed_at: completedAt,
+      __translated_pdf_validation: "valid",
+    };
+  };
+  if (ownerId) {
+    const admin = getAdminClient();
+    const { data: latestPaper, error: readError } = await admin.from(TABLES.papers)
+      .select("ai_values,pdf_source")
+      .eq("id", paperId).eq("owner_id", ownerId).maybeSingle();
+    if (readError || !latestPaper || latestPaper.pdf_source !== pdfSource) throw new Error("论文已不存在或原文已更改");
+    const { data: updated, error: updateError } = await admin.from(TABLES.papers)
+      .update({ ai_values: translationValues(latestPaper.ai_values) })
+      .eq("id", paperId).eq("owner_id", ownerId).eq("pdf_source", pdfSource).select("id").maybeSingle();
+    if (updateError || !updated) throw new Error("无法保存译文");
+  } else {
+    const latestPaper = await getPaper(paperId);
+    if (!latestPaper) throw new Error("论文已不存在");
+    await updatePaper(paperId, { ai_values: translationValues(latestPaper.ai_values) });
+  }
+}
+
 async function translatePdf(paperId: string, pdfSource: string, ownerId: string | null, job: TranslationStatus, mode: TranslationMode): Promise<string> {
+  if (mode === "hunyuan" && process.env.PDF_TRANSLATION_WORKER_URL) {
+    const url = await runCloudTranslation(paperId, pdfSource, job);
+    await saveTranslationResult(paperId, pdfSource, ownerId, mode, url);
+    return url;
+  }
   if (mode === "local") {
     job.stage = "启动本地 Qwen";
     await ensureLocalTranslator();
@@ -244,36 +322,7 @@ async function translatePdf(paperId: string, pdfSource: string, ownerId: string 
     if (translated.byteLength > 100_000_000) throw new Error("译文 PDF 超过 100 MB");
     await assertChineseTranslation(translated);
     const url = await uploadPaperFile(paperId, mode === "local" ? "translation-local" : "translation-hunyuan", translated, "application/pdf");
-    const completedAt = new Date().toISOString();
-    const translationValues = (aiValues: Record<string, string | string[]>) => {
-      const variants = validTranslationVariants(aiValues, pdfSource);
-      variants[mode] = { mode, url, source: pdfSource, engine: translationConfig(mode).fingerprint, completedAt };
-      return {
-        ...aiValues,
-        __translated_pdf_variants: encodeTranslationVariants(variants),
-        __translated_pdf_selected_mode: mode,
-        __translated_pdf_url: url,
-        __translated_pdf_source: pdfSource,
-        __translated_pdf_engine: translationConfig(mode).fingerprint,
-        __translated_pdf_completed_at: completedAt,
-        __translated_pdf_validation: "valid",
-      };
-    };
-    if (ownerId) {
-      const admin = getAdminClient();
-      const { data: latestPaper, error: readError } = await admin.from(TABLES.papers)
-        .select("ai_values,pdf_source")
-        .eq("id", paperId).eq("owner_id", ownerId).maybeSingle();
-      if (readError || !latestPaper || latestPaper.pdf_source !== pdfSource) throw new Error("论文已不存在或原文已更改");
-      const { data: updated, error: updateError } = await admin.from(TABLES.papers)
-        .update({ ai_values: translationValues(latestPaper.ai_values) })
-        .eq("id", paperId).eq("owner_id", ownerId).eq("pdf_source", pdfSource).select("id").maybeSingle();
-      if (updateError || !updated) throw new Error("无法保存译文");
-    } else {
-      const latestPaper = await getPaper(paperId);
-      if (!latestPaper) throw new Error("论文已不存在");
-      await updatePaper(paperId, { ai_values: translationValues(latestPaper.ai_values) });
-    }
+    await saveTranslationResult(paperId, pdfSource, ownerId, mode, url);
     return url;
   } finally {
     await rm(directory, { recursive: true, force: true });

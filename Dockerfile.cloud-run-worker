@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1
+
+FROM node:22-bookworm-slim AS node-runtime
+FROM python:3.12-slim-bookworm
+
+COPY --from=node-runtime /usr/local/ /usr/local/
+
+ENV NODE_ENV=production \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PORT=8080
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        fontconfig \
+        fonts-noto-cjk \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+        poppler-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system worker \
+    && useradd --system --gid worker --create-home worker
+
+WORKDIR /app
+
+RUN python -m venv .venv-pdf2zh \
+    && .venv-pdf2zh/bin/pip install \
+        "numpy>=2.0.2" \
+        "pdf2zh==1.9.11" \
+        "argostranslate" \
+        "tencentcloud-sdk-python-tmt==3.0.1257"
+
+COPY scripts/pdf2zh-local.py scripts/pdf2zh-local.py
+COPY scripts/cloud-run-pdf-worker.mjs scripts/cloud-run-pdf-worker.mjs
+
+RUN mkdir -p \
+        .local-pdf2zh/cache \
+        .local-pdf2zh/config \
+        .local-pdf2zh/data \
+        .local-pdf2zh/runtime-home \
+    && chown -R worker:worker /app
+
+USER worker
+EXPOSE 8080
+
+CMD ["node", "scripts/cloud-run-pdf-worker.mjs"]

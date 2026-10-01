@@ -60,6 +60,16 @@ export async function signedPaperFileUrl(paperId: string, kind: PaperFileKind): 
   return getSignedUrl(client(config), new GetObjectCommand({ Bucket: config.bucket, Key: objectKey(paperId, kind) }), { expiresIn: 3600 });
 }
 
+export async function signedPaperUploadUrl(paperId: string, kind: PaperFileKind): Promise<string> {
+  const config = r2Config();
+  if (!config) throw new Error("Cloud Run PDF 翻译需要配置私有 R2 文件存储");
+  return getSignedUrl(client(config), new PutObjectCommand({
+    Bucket: config.bucket,
+    Key: objectKey(paperId, kind),
+    ContentType: "application/pdf",
+  }), { expiresIn: 3600 });
+}
+
 export async function readablePaperFileUrl(source: string, expectedPaperId?: string): Promise<string> {
   const match = /^\/api\/papers\/([0-9a-f-]{36})\/files\/(original|translation|translation-local|translation-hunyuan|cover|auto-cover)$/i.exec(source);
   if (match && authEnabled() && match[1] !== expectedPaperId) {
