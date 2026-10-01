@@ -7,6 +7,7 @@ exposed as a reader translation option.
 """
 
 import importlib
+import ast
 import json
 import os
 import re
@@ -169,6 +170,47 @@ if os.environ.get("PAPERLY_TRANSLATION_MODE") in {"local", "hunyuan"}:
 
     pdf2zh_cli.YadtConfig = local_yadt_config
 
+if os.environ.get("PAPERLY_CLOUD_PAGE_WORKER") == "1":
+    # Cloud Run gives each page a fresh process. Avoid BabelDOC's forked PDF
+    # saving process: it inherits the loaded ONNX model and briefly doubles
+    # the container's memory use. Font subsetting happens once after merging.
+    from babeldoc.document_il.backend.pdf_creater import PDFCreater
+    from babeldoc.docvision.doclayout import OnnxModel
+    import onnxruntime
+
+    _page_yadt_config = pdf2zh_cli.YadtConfig
+
+    def cloud_page_yadt_config(*args, **kwargs):
+        kwargs["skip_clean"] = True
+        kwargs["no_dual"] = True
+        return _page_yadt_config(*args, **kwargs)
+
+    def save_cloud_page(pdf, output_path, translation_config, **_kwargs):
+        pdf.save(output_path, garbage=1, deflate=True, deflate_fonts=True)
+        return True
+
+    pdf2zh_cli.YadtConfig = cloud_page_yadt_config
+    PDFCreater.save_pdf_with_timeout = staticmethod(save_cloud_page)
+
+    def load_cloud_layout_model(self, model_path):
+        # Passing the model path avoids loading a full ONNX graph in Python and
+        # serializing a second copy before ONNX Runtime starts its own session.
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        options.enable_mem_pattern = False
+        options.enable_cpu_mem_arena = False
+        options.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
+        self.model_path = model_path
+        self.model = onnxruntime.InferenceSession(
+            str(model_path), sess_options=options, providers=["CPUExecutionProvider"]
+        )
+        metadata = self.model.get_modelmeta().custom_metadata_map
+        self._stride = ast.literal_eval(metadata["stride"])
+        self._names = ast.literal_eval(metadata["names"])
+
+    OnnxModel.__init__ = load_cloud_layout_model
+
 
 def offline_argos_init(self, lang_in, lang_out, model, ignore_cache=False, **_kwargs):
     import argostranslate.translate
@@ -218,7 +260,10 @@ def paperly_progress_handler(_config):
             output = os.environ.get("PAPERLY_TRANSLATION_OUTPUT")
             if output and result.mono_pdf_path:
                 if os.path.abspath(str(result.mono_pdf_path)) != os.path.abspath(output):
-                    shutil.copyfile(result.mono_pdf_path, output)
+                    if os.environ.get("PAPERLY_CLOUD_PAGE_WORKER") == "1":
+                        Path(result.mono_pdf_path).replace(output)
+                    else:
+                        shutil.copyfile(result.mono_pdf_path, output)
             return
         if event.get("type") != "progress_update":
             return
@@ -259,7 +304,10 @@ def ensure_paperly_output():
     ]
     if candidates:
         source = max(candidates, key=lambda path: path.stat().st_mtime_ns)
-        shutil.copyfile(source, output)
+        if os.environ.get("PAPERLY_CLOUD_PAGE_WORKER") == "1":
+            source.replace(output)
+        else:
+            shutil.copyfile(source, output)
         return True
     names = sorted(str(path.relative_to(output.parent)) for path in output.parent.rglob("*") if path.is_file())
     print("PAPERLY_ERROR:translation finished without a monolingual PDF; files=" + ",".join(names[:30]), file=sys.stderr, flush=True)

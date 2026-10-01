@@ -33,6 +33,7 @@ RUN python -m venv .venv-pdf2zh \
         "tencentcloud-sdk-python-tmt==3.0.1257"
 
 COPY scripts/pdf2zh-local.py scripts/pdf2zh-local.py
+COPY scripts/pdf-page-ops.py scripts/pdf-page-ops.py
 COPY scripts/cloud-run-pdf-worker.mjs scripts/cloud-run-pdf-worker.mjs
 
 RUN mkdir -p \

@@ -50,6 +50,12 @@ gcloud run deploy paperly-pdf-worker \
 这里的 `--allow-unauthenticated` 只是允许 Render 访问入口；`/translate` 仍要求
 `TRANSLATION_WORKER_SECRET`。不要把该密钥放进浏览器公开变量。
 
+Worker 会逐页提取、翻译并整理字体。每页翻译使用独立的 Python 进程，完成后释放
+版面识别模型；只保留压缩后的单页 PDF，最后由轻量进程按页码合并。主站会在每页
+完成后更新进度。`PDF_TRANSLATION_MEMORY_LIMIT_MB` 可覆盖默认的 1850 MiB
+安全阈值；达到阈值时任务会给出明确错误，Cloud Run 日志会记录各阶段峰值内存。
+2 GiB 实例仍需用实际论文验证，尤其是单页含大图或复杂矢量内容的 PDF。
+
 ## 3. 配置 Render 主站
 
 在 Paperly 的 Render Environment 添加：

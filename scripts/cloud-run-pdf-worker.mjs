@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
-import { mkdtemp, open, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -9,6 +9,8 @@ import { timingSafeEqual } from "node:crypto";
 const PORT = Number(process.env.PORT || 8080);
 const MAX_PDF_BYTES = 50_000_000;
 const MAX_OUTPUT_BYTES = 100_000_000;
+const MAX_TRANSLATION_MS = 50 * 60_000;
+const MEMORY_LIMIT_MB = Number(process.env.PDF_TRANSLATION_MEMORY_LIMIT_MB || 1850);
 
 function json(response, status, body) {
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -64,45 +66,125 @@ async function download(sourceUrl, destination) {
   }
 }
 
-function runTranslator(input, outputDirectory) {
+async function containerMemoryMb() {
+  try {
+    return Math.round(Number((await readFile("/sys/fs/cgroup/memory.current", "utf8")).trim()) / 1024 / 1024);
+  } catch {
+    return null;
+  }
+}
+
+function runProcess(command, args, { env = process.env, deadline, label }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let stoppedForMemory = false;
+    let peakMb = 0;
+    let killTimer;
+    const stop = () => {
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    };
+    child.stdout.on("data", (chunk) => { stdout = (stdout + chunk.toString()).slice(-2000); });
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-8000);
+      for (const match of chunk.toString().matchAll(/PAPERLY_PROGRESS:(\{[^\n]+\})/g)) {
+        try {
+          const event = JSON.parse(match[1]);
+          console.log(`${label}: ${event.progress}% ${event.stage}`);
+        } catch { /* Ignore a partial progress line. */ }
+      }
+    });
+    const remaining = Math.max(1, deadline - Date.now());
+    const timeout = setTimeout(stop, remaining);
+    const memoryTimer = setInterval(async () => {
+      const usedMb = await containerMemoryMb();
+      if (usedMb === null) return;
+      peakMb = Math.max(peakMb, usedMb);
+      if (MEMORY_LIMIT_MB > 0 && usedMb >= MEMORY_LIMIT_MB && !stoppedForMemory) {
+        stoppedForMemory = true;
+        console.error(`${label}: memory guard at ${usedMb} MiB`);
+        stop();
+      }
+    }, 1000);
+    child.on("error", (error) => {
+      clearTimeout(timeout);
+      clearTimeout(killTimer);
+      clearInterval(memoryTimer);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timeout);
+      clearTimeout(killTimer);
+      clearInterval(memoryTimer);
+      console.log(`${label}: exit=${code ?? "signal"} peak_container_mb=${peakMb}`);
+      if (stoppedForMemory) return reject(new Error(`翻译达到 Worker 内存安全上限（${MEMORY_LIMIT_MB} MiB），已停止；请查看 Cloud Run 内存日志`));
+      if (Date.now() >= deadline) return reject(new Error("PDF 翻译超过 50 分钟，请缩短文档后重试"));
+      if (code === 0) return resolve(stdout);
+      const errors = [...stderr.matchAll(/PAPERLY_ERROR:([^\r\n]+)/g)];
+      reject(new Error(errors.at(-1)?.[1] || `${label}失败（退出码 ${code ?? "terminated"}）`));
+    });
+  });
+}
+
+function translatorEnv(output) {
+  return {
+    ...process.env,
+    PAPERLY_TRANSLATION_MODE: "hunyuan",
+    PAPERLY_CLOUD_PAGE_WORKER: "1",
+    PAPERLY_TRANSLATION_OUTPUT: output,
+    PAPERLY_TRANSLATION_RUNTIME_HOME: join(process.cwd(), ".local-pdf2zh", "runtime-home"),
+    OPENAI_API_KEY: process.env.HUNYUAN_API_KEY,
+    OPENAI_BASE_URL: process.env.HUNYUAN_BASE_URL || "https://tokenhub.tencentmaas.com/v1",
+    OPENAI_MODEL: process.env.HUNYUAN_MODEL || "hy-mt2-pro",
+    XDG_DATA_HOME: join(process.cwd(), ".local-pdf2zh", "data"),
+    XDG_CONFIG_HOME: join(process.cwd(), ".local-pdf2zh", "config"),
+    XDG_CACHE_HOME: join(process.cwd(), ".local-pdf2zh", "cache"),
+    ARGOS_CHUNK_TYPE: "MINISBD",
+    OMP_NUM_THREADS: "1",
+    OPENBLAS_NUM_THREADS: "1",
+    MKL_NUM_THREADS: "1",
+    MALLOC_ARENA_MAX: "2",
+  };
+}
+
+async function runTranslator(input, outputDirectory, deadline, pageNumber, totalPages) {
   const python = join(process.cwd(), ".venv-pdf2zh", "bin", "python");
   const wrapper = join(process.cwd(), "scripts", "pdf2zh-local.py");
   const output = join(outputDirectory, "paper-mono.pdf");
-  return new Promise((resolve, reject) => {
-    const child = spawn(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", "openai", "-o", outputDirectory, "-t", process.env.PDF_TRANSLATION_THREADS || "1", "--babeldoc"], {
-      env: {
-        ...process.env,
-        PAPERLY_TRANSLATION_MODE: "hunyuan",
-        PAPERLY_TRANSLATION_OUTPUT: output,
-        PAPERLY_TRANSLATION_RUNTIME_HOME: join(process.cwd(), ".local-pdf2zh", "runtime-home"),
-        OPENAI_API_KEY: process.env.HUNYUAN_API_KEY,
-        OPENAI_BASE_URL: process.env.HUNYUAN_BASE_URL || "https://tokenhub.tencentmaas.com/v1",
-        OPENAI_MODEL: process.env.HUNYUAN_MODEL || "hy-mt2-pro",
-        XDG_DATA_HOME: join(process.cwd(), ".local-pdf2zh", "data"),
-        XDG_CONFIG_HOME: join(process.cwd(), ".local-pdf2zh", "config"),
-        XDG_CACHE_HOME: join(process.cwd(), ".local-pdf2zh", "cache"),
-        ARGOS_CHUNK_TYPE: "MINISBD",
-      },
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    let tail = "";
-    child.stderr.on("data", (chunk) => { tail = (tail + chunk.toString()).slice(-6000); });
-    let killTimer;
-    const timeout = setTimeout(() => {
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
-    }, 50 * 60_000);
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      clearTimeout(timeout);
-      clearTimeout(killTimer);
-      if (code === 0) resolve(output);
-      else {
-        const errors = [...tail.matchAll(/PAPERLY_ERROR:([^\r\n]+)/g)];
-        reject(new Error(errors.at(-1)?.[1] || `PDF 翻译失败（退出码 ${code ?? "terminated"}）`));
-      }
-    });
+  await runProcess(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", "openai", "-o", outputDirectory, "-t", "1", "--babeldoc"], {
+    env: translatorEnv(output), deadline, label: `page ${pageNumber}/${totalPages}`,
   });
+  return output;
+}
+
+async function translatePages(input, directory, onPageComplete = () => {}, onTotal = () => {}) {
+  const python = join(process.cwd(), ".venv-pdf2zh", "bin", "python");
+  const helper = join(process.cwd(), "scripts", "pdf-page-ops.py");
+  const translatedDirectory = join(directory, "translated-pages");
+  await mkdir(translatedDirectory);
+  const deadline = Date.now() + MAX_TRANSLATION_MS;
+  const countText = await runProcess(python, [helper, "count", input], { deadline, label: "count PDF pages" });
+  const count = Number(countText.trim());
+  if (!Number.isSafeInteger(count) || count < 1) throw new Error("无法读取 PDF 页数");
+  onTotal(count);
+  const translatedPages = [];
+  for (let page = 1; page <= count; page++) {
+    const pageDirectory = join(translatedDirectory, `page-${String(page).padStart(5, "0")}`);
+    await mkdir(pageDirectory);
+    const source = join(pageDirectory, "source.pdf");
+    await runProcess(python, [helper, "extract", input, String(page), source], { deadline, label: `extract page ${page}/${count}` });
+    const output = await runTranslator(source, pageDirectory, deadline, page, count);
+    await rm(source);
+    await runProcess(python, [helper, "compact", output], { deadline, label: `compact page ${page}/${count}` });
+    translatedPages.push(output);
+    console.log(`translated page ${page}/${count}`);
+    onPageComplete(page, count);
+  }
+  const merged = join(directory, "paper-mono.pdf");
+  await runProcess(python, [helper, "merge", merged, ...translatedPages], { deadline, label: "merge PDF" });
+  return merged;
 }
 
 async function assertOutput(output) {
@@ -137,20 +219,45 @@ async function upload(destinationUrl, output) {
 async function translate(request, response) {
   if (!authorized(request)) return json(response, 401, { error: "Unauthorized" });
   if (!process.env.HUNYUAN_API_KEY) return json(response, 503, { error: "HUNYUAN_API_KEY 未配置" });
+  const streaming = request.headers.accept?.includes("application/x-ndjson") || false;
+  const sendEvent = (event) => {
+    if (!streaming) return;
+    if (!response.headersSent) {
+      response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
+    }
+    response.write(`${JSON.stringify(event)}\n`);
+  };
   const directory = await mkdtemp(join(tmpdir(), "paperly-worker-"));
   try {
     const body = await readJson(request);
     const sourceUrl = checkedHttpsUrl(body.sourceUrl, "sourceUrl");
     const destinationUrl = checkedHttpsUrl(body.destinationUrl, "destinationUrl");
+    sendEvent({ type: "started" });
     const input = join(directory, "paper.pdf");
     await download(sourceUrl, input);
-    const output = await runTranslator(input, directory);
+    const output = await translatePages(
+      input,
+      directory,
+      (page, total) => sendEvent({ type: "page", page, total }),
+      (total) => sendEvent({ type: "total", total }),
+    );
     await assertOutput(output);
     await upload(destinationUrl, output);
-    json(response, 200, { ok: true });
+    if (streaming) {
+      sendEvent({ type: "done" });
+      response.end();
+    } else {
+      json(response, 200, { ok: true });
+    }
   } catch (error) {
     console.error(error);
-    json(response, 422, { error: error instanceof Error ? error.message : "PDF 翻译失败" });
+    const message = error instanceof Error ? error.message : "PDF 翻译失败";
+    if (response.headersSent) {
+      sendEvent({ type: "error", error: message });
+      response.end();
+    } else {
+      json(response, 422, { error: message });
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

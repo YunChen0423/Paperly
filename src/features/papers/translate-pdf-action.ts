@@ -247,12 +247,54 @@ async function runCloudTranslation(
     headers: {
       authorization: `Bearer ${workerSecret}`,
       "content-type": "application/json",
+      accept: "application/x-ndjson",
     },
     body: JSON.stringify({ sourceUrl, destinationUrl }),
     signal: AbortSignal.timeout(55 * 60_000),
   });
-  const result = await response.json().catch(() => null) as { error?: string } | null;
-  if (!response.ok) throw new Error(result?.error || `云端 PDF 翻译失败（HTTP ${response.status}）`);
+  if (response.ok && response.headers.get("content-type")?.includes("application/x-ndjson")) {
+    if (!response.body) throw new Error("云端翻译服务未返回进度数据");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    let finished = false;
+    const acceptLine = (line: string) => {
+      if (!line.trim()) return;
+      const event = JSON.parse(line) as { type?: string; page?: number; total?: number; error?: string };
+      if (event.type === "error") throw new Error(event.error || "云端 PDF 翻译失败");
+      if (event.type === "done") finished = true;
+      if (event.type === "total" && Number.isSafeInteger(event.total) && event.total! > 0) {
+        job.current = 0;
+        job.total = event.total!;
+        job.stage = "云端逐页翻译";
+      }
+      if (event.type === "page" && Number.isSafeInteger(event.page) && Number.isSafeInteger(event.total) && event.page! > 0 && event.total! >= event.page!) {
+        job.current = event.page!;
+        job.total = event.total!;
+        job.progress = Math.min(95, 5 + Math.floor(event.page! / event.total! * 90));
+        job.stage = "已翻译页面";
+      }
+    };
+    while (true) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch {
+        throw new Error("云端翻译连接中断；请查看 Cloud Run 日志");
+      }
+      const { value, done } = chunk;
+      pending += decoder.decode(value, { stream: !done });
+      const lines = pending.split("\n");
+      pending = lines.pop() || "";
+      for (const line of lines) acceptLine(line);
+      if (done) break;
+    }
+    if (pending.trim()) acceptLine(pending);
+    if (!finished) throw new Error("云端翻译连接提前中断；请查看 Cloud Run 日志");
+  } else {
+    const result = await response.json().catch(() => null) as { error?: string } | null;
+    if (!response.ok) throw new Error(result?.error || `云端 PDF 翻译失败（HTTP ${response.status}）`);
+  }
   job.stage = "云端翻译完成";
   job.progress = 99;
   return paperFileUrl(paperId, "translation-hunyuan");
