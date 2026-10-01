@@ -22,7 +22,9 @@ RUN apt-get update \
         libglib2.0-0 \
         libgomp1 \
         poppler-utils \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system node \
+    && useradd --system --gid node --create-home node
 
 WORKDIR /app
 
