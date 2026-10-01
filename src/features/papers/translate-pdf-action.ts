@@ -150,19 +150,33 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
       }
     });
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const maxRssMb = Number(process.env.PDF_TRANSLATION_MAX_RSS_MB || (process.env.NODE_ENV === "production" ? "380" : "0"));
-    const memoryTimer = maxRssMb > 0 && child.pid
+    const maxRssMb = Number(process.env.PDF_TRANSLATION_MAX_RSS_MB || (process.env.NODE_ENV === "production" ? "320" : "0"));
+    const maxContainerMb = Number(process.env.PDF_TRANSLATION_MAX_CONTAINER_MB || (process.env.NODE_ENV === "production" ? "430" : "0"));
+    let checkingMemory = false;
+    const memoryTimer = (maxRssMb > 0 || maxContainerMb > 0) && child.pid
       ? setInterval(async () => {
+          if (checkingMemory) return;
+          checkingMemory = true;
           try {
             const processStatus = await readFile(`/proc/${child.pid}/status`, "utf8");
             const rssKb = Number(processStatus.match(/^VmRSS:\s+(\d+)\s+kB$/m)?.[1] || 0);
-            if (rssKb > maxRssMb * 1024 && !reportedError) {
-              reportedError = `PDF 处理需要的内存超过当前实例安全上限（${maxRssMb} MB）；请尝试页数更少的 PDF，或升级 Render 实例。`;
+            let containerBytes = 0;
+            for (const path of ["/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"]) {
+              try {
+                containerBytes = Number((await readFile(path, "utf8")).trim()) || 0;
+                if (containerBytes) break;
+              } catch { /* Try the cgroup v1/v2 alternative. */ }
+            }
+            const processOverLimit = maxRssMb > 0 && rssKb > maxRssMb * 1024;
+            const containerOverLimit = maxContainerMb > 0 && containerBytes > maxContainerMb * 1024 * 1024;
+            if ((processOverLimit || containerOverLimit) && !reportedError) {
+              reportedError = "当前 Render 512 MB 实例不足以处理这份 PDF；为避免网站重启，翻译已停止。请升级实例内存或改用独立翻译服务。";
               child.kill("SIGTERM");
               killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
             }
           } catch { /* /proc is Linux-only; Render provides it in production. */ }
-        }, 1000)
+          finally { checkingMemory = false; }
+        }, 250)
       : undefined;
     const timeout = setTimeout(() => { child.kill("SIGTERM"); killTimer = setTimeout(() => child.kill("SIGKILL"), 5000); }, 30 * 60_000);
     child.on("error", (error) => {
