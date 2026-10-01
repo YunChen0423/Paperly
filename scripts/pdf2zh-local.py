@@ -163,7 +163,7 @@ if os.environ.get("PAPERLY_TRANSLATION_MODE") in {"local", "hunyuan"}:
         # second PDF, and process long papers in small serial chunks so a
         # 512 MB Render instance does not retain every page's layout at once.
         kwargs["no_dual"] = True
-        pages_per_part = max(1, min(20, int(os.environ.get("PDF_TRANSLATION_PAGES_PER_PART", "5"))))
+        pages_per_part = max(1, min(20, int(os.environ.get("PDF_TRANSLATION_PAGES_PER_PART", "1"))))
         kwargs["split_strategy"] = _yadt_config.create_max_pages_per_part_split_strategy(pages_per_part)
         return _yadt_config(*args, **kwargs)
 

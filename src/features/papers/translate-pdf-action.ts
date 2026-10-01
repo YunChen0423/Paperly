@@ -150,7 +150,7 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
       }
     });
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const maxRssMb = Number(process.env.PDF_TRANSLATION_MAX_RSS_MB || (process.env.NODE_ENV === "production" ? "320" : "0"));
+    const maxRssMb = Number(process.env.PDF_TRANSLATION_MAX_RSS_MB || (process.env.NODE_ENV === "production" ? "380" : "0"));
     const memoryTimer = maxRssMb > 0 && child.pid
       ? setInterval(async () => {
           try {
