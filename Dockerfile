@@ -27,7 +27,7 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --include=dev
 
 RUN python -m venv .venv-pdf2zh \
     && .venv-pdf2zh/bin/pip install \
