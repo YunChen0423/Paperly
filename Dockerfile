@@ -38,6 +38,8 @@ RUN python -m venv .venv-pdf2zh \
 
 COPY . .
 
+RUN .venv-pdf2zh/bin/python -c "from importlib.metadata import version; version('argostranslate'); version('pdf2zh')"
+
 # Render exposes service environment variables as Docker build arguments.
 # These three values are public client configuration and must be present when
 # Next.js builds the browser bundle. Secrets remain runtime-only variables.

@@ -15,6 +15,10 @@ Python, Poppler, fonts, and the PDFMathTranslate runtime.
 Render uses the `CMD` from `Dockerfile`; Docker services do not need build or
 start commands in the dashboard.
 
+If the service uses Render's native Node runtime instead, Paperly's `prebuild`
+hook creates the same `.venv-pdf2zh` environment during deployment. Docker is
+still preferred because it also pins the required OS packages and fonts.
+
 ## Required environment variables
 
 Set these in the Render dashboard. Never commit their values.

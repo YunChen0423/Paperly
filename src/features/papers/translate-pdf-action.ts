@@ -154,7 +154,13 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
     child.on("error", (error) => {
       clearTimeout(timeout);
       clearTimeout(killTimer);
-      reject((error as NodeJS.ErrnoException).code === "ENOENT" ? new Error("本地翻译器未安装；请运行 sh scripts/setup-pdf-translator.sh") : error);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        reject(new Error(mode === "hunyuan"
+          ? "PDF 翻译运行时未安装；请重新部署服务以完成 Python 依赖安装。"
+          : "本地翻译器未安装；请运行 sh scripts/setup-pdf-translator.sh"));
+        return;
+      }
+      reject(error);
     });
     child.on("exit", (code) => {
       clearTimeout(timeout);

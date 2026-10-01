@@ -5,7 +5,7 @@
   "scripts": {
     "predev": "node scripts/sync-pdf-worker.mjs",
     "dev": "next dev --webpack",
-    "prebuild": "node scripts/sync-pdf-worker.mjs",
+    "prebuild": "node scripts/sync-pdf-worker.mjs && node scripts/ensure-pdf-translator.mjs",
     "build": "next build --webpack",
     "start": "next start",
     "translator:serve": "OLLAMA_MODELS=$PWD/.local-ollama/models $PWD/.local-ollama/Ollama.app/Contents/Resources/ollama serve",
