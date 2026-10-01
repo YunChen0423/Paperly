@@ -173,6 +173,8 @@ export function PDFViewer({
   detailMode?: boolean;
 }) {
   const router = useRouter();
+  const localTranslationEnabled = process.env.NODE_ENV !== "production";
+  const defaultTranslationMode: TranslationMode = localTranslationEnabled ? "local" : "hunyuan";
   const savedTranslationVariants = validTranslationVariants(paper.ai_values, paper.pdf_source);
   const savedTranslationMode = selectedTranslationMode(paper.ai_values);
   const initialTranslationMode: TranslationMode | null = savedTranslationMode && savedTranslationVariants[savedTranslationMode]
@@ -502,15 +504,15 @@ export function PDFViewer({
     if (translatedPdfUrl) { setShowTranslatedPdf(true); return; }
     setTranslateError(null);
     try {
-      const result = await startTranslatePdfAction(paper.id);
+      const result = await startTranslatePdfAction(paper.id, { mode: defaultTranslationMode });
       setTranslationStatus(result);
       if (result.state === "ready" && result.url) {
         setTranslatedPdfUrl(result.url);
         setShowTranslatedPdf(true);
-        setSelectedMode("local");
-        setGeneratedModes((current) => ({ ...current, local: true }));
+        setSelectedMode(defaultTranslationMode);
+        setGeneratedModes((current) => ({ ...current, [defaultTranslationMode]: true }));
       } else if (result.state === "running") {
-        pendingTranslationModeRef.current = "local";
+        pendingTranslationModeRef.current = defaultTranslationMode;
         setTranslatingPdf(true);
       } else if (result.state === "error") {
         setTranslateError(result.error || "生成双语 PDF 失败");
@@ -834,8 +836,8 @@ export function PDFViewer({
                       ? <span className="mt-0.5 flex shrink-0 items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"><Check className="h-3 w-3" />当前</span>
                       : <span className="mt-0.5 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">已生成</span>)}
                   </DropdownMenuItem>
-                  <DropdownMenuItem className={`items-start py-2.5 ${selectedMode === "local" ? "bg-primary/10 focus:bg-primary/15" : ""}`} onSelect={() => void replaceTranslation("local")}>
-                    <span className="min-w-0 flex-1"><span className={`block font-medium ${selectedMode === "local" ? "text-primary" : ""}`}>本地Qwen翻译</span><span className="block text-xs leading-relaxed text-muted-foreground">耗时20分钟左右，免费</span></span>
+                  <DropdownMenuItem disabled={!localTranslationEnabled} className={`items-start py-2.5 ${selectedMode === "local" ? "bg-primary/10 focus:bg-primary/15" : ""}`} onSelect={() => void replaceTranslation("local")}>
+                    <span className="min-w-0 flex-1"><span className={`block font-medium ${selectedMode === "local" ? "text-primary" : ""}`}>本地Qwen翻译</span><span className="block text-xs leading-relaxed text-muted-foreground">{localTranslationEnabled ? "耗时20分钟左右，免费" : "仅本机开发环境可用"}</span></span>
                     {generatedModes.local && (selectedMode === "local"
                       ? <span className="mt-0.5 flex shrink-0 items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"><Check className="h-3 w-3" />当前</span>
                       : <span className="mt-0.5 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">已生成</span>)}

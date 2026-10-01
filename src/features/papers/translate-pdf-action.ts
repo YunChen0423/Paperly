@@ -250,7 +250,12 @@ async function drainTranslationQueue(): Promise<void> {
 export async function startTranslatePdfAction(paperId: string, options?: { mode?: TranslationMode }): Promise<TranslationStatus> {
   const configuredMode = process.env.PDF_TRANSLATION_MODE;
   const mode: TranslationMode = options?.mode
-    ?? (configuredMode === "hunyuan" ? "hunyuan" : "local");
+    ?? (configuredMode === "local" || configuredMode === "hunyuan"
+      ? configuredMode
+      : process.env.NODE_ENV === "production" ? "hunyuan" : "local");
+  if (mode === "local" && process.env.NODE_ENV === "production") {
+    throw new Error("线上环境暂不提供本地 Qwen 翻译，请使用混元 API 翻译。");
+  }
   const ownerId = authEnabled() ? (await currentMember())?.id ?? null : null;
   if (authEnabled() && !ownerId) throw new Error("请先登录");
   const paper = await getPaper(paperId);
