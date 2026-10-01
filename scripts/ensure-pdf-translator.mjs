@@ -20,7 +20,7 @@ console.log("Preparing Paperly PDF translation runtime for Render...");
 run("python3", ["-m", "venv", ".venv-pdf2zh"]);
 run(python, [
   "-m", "pip", "install", "--disable-pip-version-check",
-  "numpy<2",
+  "numpy>=2.0.2",
   "pdf2zh==1.9.11",
   "argostranslate",
   "tencentcloud-sdk-python-tmt==3.0.1257",

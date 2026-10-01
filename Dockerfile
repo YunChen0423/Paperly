@@ -31,7 +31,7 @@ RUN npm ci
 
 RUN python -m venv .venv-pdf2zh \
     && .venv-pdf2zh/bin/pip install \
-        "numpy<2" \
+        "numpy>=2.0.2" \
         "pdf2zh==1.9.11" \
         "argostranslate" \
         "tencentcloud-sdk-python-tmt==3.0.1257"
