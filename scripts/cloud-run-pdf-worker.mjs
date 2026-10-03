@@ -206,9 +206,10 @@ async function assertOutput(output) {
 }
 
 async function upload(destinationUrl, output) {
+  const { size } = await stat(output);
   const response = await fetch(destinationUrl, {
     method: "PUT",
-    headers: { "content-type": "application/pdf" },
+    headers: { "content-type": "application/pdf", "content-length": String(size) },
     body: createReadStream(output),
     duplex: "half",
     signal: AbortSignal.timeout(10 * 60_000),
