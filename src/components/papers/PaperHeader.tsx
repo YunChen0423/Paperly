@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ExternalLink, Sparkles, Trash2 } from "lucide-react";
+import { ExternalLink, LoaderCircle, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   deletePaperAction,
+  completePaperMetadataAction,
   generateChineseTitleAction,
 } from "@/features/papers/paper-actions";
 import type { Paper } from "@/types/paper";
@@ -14,18 +15,26 @@ import { ReadingStatusSelect } from "./ReadingStatus";
 export function PaperHeader({ paper }: { paper: Paper }) {
   const router = useRouter();
   const [generating, setGenerating] = useState(false);
+  const attemptedAutomaticCompletion = useRef(false);
   const [deleting, setDeleting] = useState(false);
 
-  async function handleGenerate() {
+  const metadataIncomplete = !paper.chinese_title || !paper.publication_source ||
+    !/^\d{4}-\d{2}/.test(paper.published_at ?? "") || paper.paper_types.length === 0;
+
+  useEffect(() => {
+    if (!metadataIncomplete || attemptedAutomaticCompletion.current) return;
+    attemptedAutomaticCompletion.current = true;
     setGenerating(true);
-    try {
-      await generateChineseTitleAction(paper.id);
-    } catch (error) {
-      console.error("生成中文标题失败", error);
-    } finally {
-      setGenerating(false);
-    }
-  }
+    const action = paper.pdf_source
+      ? completePaperMetadataAction(paper.id)
+      : !paper.chinese_title
+        ? generateChineseTitleAction(paper.id)
+        : Promise.resolve();
+    void action
+      .then(() => router.refresh())
+      .catch((error) => console.error("自动补全论文信息失败", error))
+      .finally(() => setGenerating(false));
+  }, [metadataIncomplete, paper.chinese_title, paper.id, paper.pdf_source, router]);
 
   async function handleDelete() {
     const confirmed = window.confirm(
@@ -51,20 +60,18 @@ export function PaperHeader({ paper }: { paper: Paper }) {
           添加时间：<time dateTime={paper.created_at}>{new Date(paper.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</time>
         </p>
         {paper.chinese_title ? (
-          <p className="mt-1 select-text text-sm text-muted-foreground">{paper.chinese_title}</p>
+          <div className="mt-1">
+            <p className="select-text text-sm text-muted-foreground">{paper.chinese_title}</p>
+            {generating && <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              正在自动补全其他论文信息…
+            </p>}
+          </div>
         ) : (
-          paper.title && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mt-1"
-              onClick={handleGenerate}
-              disabled={generating}
-            >
-              <Sparkles />
-              {generating ? "生成中…" : "AI 生成中文标题（1 次调用）"}
-            </Button>
-          )
+          paper.title && <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground">
+            {generating && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+            {generating ? "正在自动识别完整信息…" : "信息将在后台自动补全"}
+          </p>
         )}
       </div>
 

@@ -6,7 +6,7 @@ import { ContinuousPDFPage } from "./ContinuousPDFPage";
 
 GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
-export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, onPageRendered, onDocument, layerPropsForPage, childrenForPage }: {
+export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, onPageRendered, onDocument, layerPropsForPage, childrenForPage, hidden = false }: {
   url: string;
   scale: number;
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -16,6 +16,7 @@ export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, on
   onDocument?: (document: PDFDocumentProxy | null) => void;
   layerPropsForPage?: (pageNumber: number) => HTMLAttributes<HTMLDivElement>;
   childrenForPage?: (pageNumber: number) => ReactNode;
+  hidden?: boolean;
 }) {
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
   const [pageSize, setPageSize] = useState({ width: 918, height: 1188 });
@@ -23,6 +24,8 @@ export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, on
 
   useEffect(() => {
     let cancelled = false;
+    setDocument(null);
+    onDocument?.(null);
     const task = getDocument({ url });
     task.promise.then(async (loaded) => {
       if (cancelled) { await loaded.destroy(); return; }
@@ -48,8 +51,8 @@ export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, on
     if (document) requestAnimationFrame(onReady);
   }, [document, onReady]);
 
-  return <aside aria-label="中文 PDF 对照" className="relative flex min-w-0 flex-1 flex-col">
-    <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto overscroll-contain p-6">
+  return <aside aria-label="中文 PDF 对照" aria-hidden={hidden || undefined} className={`relative min-w-0 flex-1 flex-col ${hidden ? "hidden" : "flex"}`}>
+    <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto overscroll-none bg-muted/20 p-6">
       {error ? <p role="alert" className="text-center text-sm text-destructive">{error}</p> : !document ? <p className="text-center text-sm text-muted-foreground">加载译文 PDF…</p> :
         <div className="flex flex-col gap-6">
           {Array.from({ length: document.numPages }, (_, index) => <ContinuousPDFPage

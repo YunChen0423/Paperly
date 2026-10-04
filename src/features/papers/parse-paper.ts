@@ -8,6 +8,7 @@ import { fetchPaperFile } from "@/lib/storage/paper-files";
 import { conferenceFromText, normalizePublicationSource } from "@/lib/papers/publication-source";
 
 const IMPORT_SCAN_PAGES = 8;
+const AI_METADATA_MAX_ATTEMPTS = 4;
 
 export type ParsedPaperFields = {
   title: string;
@@ -161,53 +162,84 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
+function missingRequiredMetadata(fields: ParsedPaperFields): string[] {
+  return [
+    !fields.title && "原文标题",
+    !fields.chinese_title && "中文简要标题",
+    !fields.publication_source && "来源",
+    !/^\d{4}-\d{2}/.test(fields.published_at ?? "") && "发布时间（年-月）",
+    fields.paper_types.length === 0 && "类型",
+  ].filter((value): value is string => Boolean(value));
+}
+
+function mergeAiMetadata(
+  fallback: ParsedPaperFields,
+  obj: Record<string, unknown>,
+): ParsedPaperFields {
+  return {
+    ...fallback,
+    title: fallback.title || (typeof obj.title === "string" ? obj.title.trim() : ""),
+    chinese_title:
+      typeof obj.chinese_title === "string" && obj.chinese_title.trim()
+        ? obj.chinese_title.trim()
+        : fallback.chinese_title,
+    website_url: validWebsite(obj.website_url) ?? fallback.website_url,
+    publication_source:
+      !fallback.publication_source && typeof obj.publication_source === "string" && obj.publication_source
+        ? normalizePublicationSource(obj.publication_source)
+        : fallback.publication_source,
+    published_at:
+      !/^\d{4}-\d{2}/.test(fallback.published_at ?? "") && typeof obj.published_at === "string" && obj.published_at
+        ? obj.published_at.trim()
+        : fallback.published_at,
+    keywords: !fallback.keywords.length && Array.isArray(obj.keywords)
+      ? obj.keywords.map(String).map((value) => value.trim()).filter(Boolean)
+      : fallback.keywords,
+    paper_types: !fallback.paper_types.length && Array.isArray(obj.paper_types)
+      ? obj.paper_types.map(String).filter((value) => ["设计实践", "用户洞察", "工具方法论", "文献综述"].includes(value))
+      : fallback.paper_types,
+  };
+}
+
 async function tryAiMetadata(
   context: string,
   fallback: ParsedPaperFields,
 ): Promise<ParsedPaperFields> {
+  let result = fallback;
+  let lastWarning: string | undefined;
   try {
-    const messages: ChatMessage[] = [
-      { role: "system", content: AI_SYSTEM_PROMPT },
-      { role: "user", content: buildMetadataExtractionPrompt(context) },
-    ];
-    const raw = await generateText(messages);
-    const obj = parseJsonObject(raw);
-    if (!obj) {
-      return { ...fallback, warning: "AI 返回的元数据格式无法识别" };
+    for (let attempt = 0; attempt < AI_METADATA_MAX_ATTEMPTS; attempt += 1) {
+      const missing = missingRequiredMetadata(result);
+      if (missing.length === 0) return { ...result, warning: undefined };
+      const messages: ChatMessage[] = [
+        { role: "system", content: AI_SYSTEM_PROMPT },
+        { role: "user", content: buildMetadataExtractionPrompt(context, missing) },
+      ];
+      const raw = await generateText(messages, {
+        temperature: 0.1,
+        maxTokens: 1200,
+        thinking: "disabled",
+      });
+      const obj = parseJsonObject(raw);
+      if (!obj) {
+        lastWarning = "AI 返回的元数据格式无法识别";
+        continue;
+      }
+      result = mergeAiMetadata(result, obj);
     }
-
+    const missing = missingRequiredMetadata(result);
     return {
-      ...fallback,
-      title: fallback.title || (typeof obj.title === "string" ? obj.title.trim() : ""),
-      chinese_title:
-        typeof obj.chinese_title === "string" && obj.chinese_title.trim()
-          ? obj.chinese_title.trim()
-          : fallback.chinese_title,
-      website_url: validWebsite(obj.website_url) ?? fallback.website_url,
-      publication_source:
-        !fallback.publication_source && typeof obj.publication_source === "string" && obj.publication_source
-          ? normalizePublicationSource(obj.publication_source)
-          : fallback.publication_source,
-      published_at:
-        !fallback.published_at && typeof obj.published_at === "string" && obj.published_at
-          ? obj.published_at
-          : fallback.published_at,
-      keywords: !fallback.keywords.length && Array.isArray(obj.keywords)
-        ? obj.keywords.map(String).filter(Boolean)
-        : fallback.keywords,
-      paper_types: !fallback.paper_types.length && Array.isArray(obj.paper_types)
-        ? obj.paper_types.map(String).filter(Boolean)
-        : fallback.paper_types,
+      ...result,
+      warning: lastWarning ?? `AI 多轮识别后仍缺少：${missing.join("、")}`,
     };
   } catch (error) {
     console.error("论文元数据 AI 提取失败", error);
-    return { ...fallback, warning: "AI 自动识别失败" };
+    return { ...result, warning: "AI 自动识别失败" };
   }
 }
 
 function shouldUseAi(fields: ParsedPaperFields, useAi: boolean): boolean {
-  return useAi && Boolean(fields.title || fields.raw_text) &&
-    (!fields.title || !fields.chinese_title || !fields.publication_source || !fields.published_at || !fields.paper_types.length);
+  return useAi && Boolean(fields.title || fields.raw_text) && missingRequiredMetadata(fields).length > 0;
 }
 
 export async function completeParsedMetadataWithAi(fields: ParsedPaperFields): Promise<ParsedPaperFields> {
@@ -400,6 +432,6 @@ export async function generateChineseTitle(title: string): Promise<string> {
     { role: "system", content: AI_SYSTEM_PROMPT },
     { role: "user", content: buildChineseTitlePrompt(title) },
   ];
-  const raw = await generateText(messages);
+  const raw = await generateText(messages, { temperature: 0.1, maxTokens: 120, thinking: "disabled" });
   return raw.trim();
 }

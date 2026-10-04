@@ -8,6 +8,7 @@ import { BreadcrumbProvider } from "./DetailBreadcrumb";
 
 export function AppShell({ children, showLogout }: { children: React.ReactNode; showLogout: boolean }) {
   const pathname = usePathname();
+  const isPaperWorkspace = pathname.startsWith("/papers/");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => pathname.startsWith("/papers/"));
   useEffect(() => {
     setSidebarCollapsed(pathname.startsWith("/papers/"));
@@ -18,7 +19,7 @@ export function AppShell({ children, showLogout }: { children: React.ReactNode; 
       <Sidebar collapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((value) => !value)} showLogout={showLogout} />
       <BreadcrumbProvider>{(title) => <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <TopBar detailTitle={title} />
-        <main className="min-h-0 min-w-0 flex-1 overflow-auto">{children}</main>
+        <main className={`min-h-0 min-w-0 flex-1 ${isPaperWorkspace ? "overflow-hidden" : "overflow-auto"}`}>{children}</main>
       </div>}</BreadcrumbProvider>
     </div>
   );

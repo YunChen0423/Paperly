@@ -12,7 +12,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import time
 import unicodedata
 from contextlib import nullcontext
 from pathlib import Path
@@ -71,6 +73,11 @@ ACADEMIC_PROMPT = """你是专业学术英译中译者。把待译段落忠实�
 # look frozen for minutes even though Ollama is still working.
 LOCAL_CHUNK_CHARS = 1200
 LOCAL_MAX_OUTPUT_TOKENS = 900
+LOCAL_REQUEST_ATTEMPTS = 3
+
+
+class LocalTranslationFatal(BaseException):
+    """Stop BabelDOC instead of letting it silently keep an untranslated paragraph."""
 
 
 def safe_model_text(value):
@@ -135,15 +142,60 @@ def local_ollama_translate(self, text):
             LOCAL_MAX_OUTPUT_TOKENS,
             max(256, int(len(chunk) * 0.8)),
         )
-        response = self.client.chat(
-            model=self.model,
-            messages=academic_prompt(self, chunk),
-            options=options,
-            think=False,
-        )
-        translated = (response.message.content or "").strip()
+        payload = {
+            "model": self.model,
+            "messages": academic_prompt(self, chunk),
+            "options": options,
+            "stream": False,
+            "think": False,
+        }
+        curl = shutil.which("curl")
+        if not curl:
+            raise LocalTranslationFatal("本地翻译需要 curl，但当前系统未安装")
+        translated = ""
+        failure = "未知错误"
+        for attempt in range(LOCAL_REQUEST_ATTEMPTS):
+            try:
+                response = subprocess.run(
+                    [
+                        curl,
+                        "--silent",
+                        "--show-error",
+                        "--fail",
+                        "--max-time",
+                        "180",
+                        "--header",
+                        "Content-Type: application/json",
+                        "--data-binary",
+                        "@-",
+                        f"{self.envs['OLLAMA_HOST'].rstrip('/')}/api/chat",
+                    ],
+                    input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    capture_output=True,
+                    check=True,
+                    timeout=190,
+                )
+                result = json.loads(response.stdout)
+                translated = str(result.get("message", {}).get("content") or "").strip()
+                if translated:
+                    break
+                failure = "本地模型返回了空译文"
+            except subprocess.TimeoutExpired:
+                failure = "本地模型响应超时"
+            except subprocess.CalledProcessError as error:
+                detail = error.stderr.decode("utf-8", "replace").strip()
+                failure = detail or f"Ollama HTTP 请求失败（退出码 {error.returncode}）"
+            except (json.JSONDecodeError, TypeError, ValueError) as error:
+                failure = f"Ollama 返回格式无效：{error}"
+            if attempt + 1 < LOCAL_REQUEST_ATTEMPTS:
+                time.sleep(0.75 * (attempt + 1))
         if not translated:
-            raise RuntimeError("本地模型返回了空译文")
+            detail = " ".join(failure.split())[:500]
+            print(f"PAPERLY_ERROR:本地 Qwen 翻译失败：{detail}", file=sys.stderr, flush=True)
+            # BabelDOC catches Exception and silently keeps the English paragraph.
+            # BaseException deliberately escapes that handler so the job fails now,
+            # rather than producing an English PDF and reporting a vague error later.
+            raise LocalTranslationFatal(detail)
         translations.append(translated)
     return "\n".join(translations)
 
@@ -169,6 +221,42 @@ if os.environ.get("PAPERLY_TRANSLATION_MODE") in {"local", "hunyuan"}:
         return _yadt_config(*args, **kwargs)
 
     pdf2zh_cli.YadtConfig = local_yadt_config
+
+
+if os.environ.get("PAPERLY_TRANSLATION_MODE") == "local" and os.environ.get("PAPERLY_TRANSLATION_PARTIAL_DIR"):
+    # BabelDOC already emits a complete one-page PDF after every split part,
+    # but normally hides those files until the final merge. Build a cumulative
+    # preview after each page so Paperly can publish it while translation runs.
+    from babeldoc.progress_monitor import ProgressMonitor
+    from pymupdf import Document
+
+    _paperly_partial_results = []
+    _original_part_finish = ProgressMonitor._handle_part_finish
+
+    def paperly_part_finish(self, **kwargs):
+        _original_part_finish(self, **kwargs)
+        result = kwargs.get("translate_result")
+        source = getattr(result, "mono_pdf_path", None) if result else None
+        if kwargs.get("type") != "finish" or not source:
+            return
+        _paperly_partial_results.append(str(source))
+        current = len(_paperly_partial_results)
+        total = max(current, int(getattr(self, "total_parts", current) or current))
+        output_dir = Path(os.environ["PAPERLY_TRANSLATION_PARTIAL_DIR"])
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / f"paper-partial-{current:05d}.pdf"
+        merged = Document()
+        try:
+            for path in _paperly_partial_results:
+                with Document(path) as part:
+                    merged.insert_pdf(part)
+            merged.save(output, garbage=1, deflate=True, deflate_fonts=True)
+        finally:
+            merged.close()
+        payload = {"current": current, "total": total, "path": str(output)}
+        print("PAPERLY_PART:" + json.dumps(payload), file=sys.stderr, flush=True)
+
+    ProgressMonitor._handle_part_finish = paperly_part_finish
 
 if os.environ.get("PAPERLY_CLOUD_PAGE_WORKER") == "1":
     # Cloud Run gives each page a fresh process. Avoid BabelDOC's forked PDF

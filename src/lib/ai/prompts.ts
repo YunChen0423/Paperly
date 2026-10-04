@@ -1,9 +1,12 @@
 export const AI_SYSTEM_PROMPT =
   "你是一名专业的学术论文分析助手，负责从论文元数据或正文中提取、总结信息。回答使用中文，内容准确、克制，不编造论文中不存在的信息。";
 
-export function buildMetadataExtractionPrompt(context: string): string {
+export function buildMetadataExtractionPrompt(context: string, missingFields: string[] = []): string {
   return [
     "根据下面的论文页面/元数据信息，提取结构化元数据，并以 JSON 返回。",
+    missingFields.length
+      ? `这是补全重试。上一次仍缺少：${missingFields.join("、")}。请重新仔细检查全部信息，尤其补全这些字段。`
+      : "请仔细检查全部信息，不要遗漏任何能够可靠识别的字段。",
     "",
     "要求：",
     "- title：论文正式标题",

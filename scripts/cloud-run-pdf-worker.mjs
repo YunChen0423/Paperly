@@ -45,8 +45,8 @@ function checkedHttpsUrl(value, label) {
   return url.toString();
 }
 
-async function download(sourceUrl, destination) {
-  const response = await fetch(sourceUrl, { redirect: "follow", signal: AbortSignal.timeout(60_000) });
+async function download(sourceUrl, destination, signal) {
+  const response = await fetch(sourceUrl, { redirect: "follow", signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) });
   if (!response.ok || !response.body) throw new Error(`无法下载原 PDF（HTTP ${response.status}）`);
   if (Number(response.headers.get("content-length") || 0) > MAX_PDF_BYTES) throw new Error("PDF 超过 50 MB");
   const file = await open(destination, "w");
@@ -74,7 +74,7 @@ async function containerMemoryMb() {
   }
 }
 
-function runProcess(command, args, { env = process.env, deadline, label }) {
+function runProcess(command, args, { env = process.env, deadline, label, signal }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -85,6 +85,14 @@ function runProcess(command, args, { env = process.env, deadline, label }) {
     const stop = () => {
       child.kill("SIGTERM");
       killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    };
+    const abort = () => stop();
+    signal?.addEventListener("abort", abort, { once: true });
+    const cleanup = () => {
+      clearTimeout(timeout);
+      clearTimeout(killTimer);
+      clearInterval(memoryTimer);
+      signal?.removeEventListener("abort", abort);
     };
     child.stdout.on("data", (chunk) => { stdout = (stdout + chunk.toString()).slice(-2000); });
     child.stderr.on("data", (chunk) => {
@@ -109,16 +117,13 @@ function runProcess(command, args, { env = process.env, deadline, label }) {
       }
     }, 1000);
     child.on("error", (error) => {
-      clearTimeout(timeout);
-      clearTimeout(killTimer);
-      clearInterval(memoryTimer);
+      cleanup();
       reject(error);
     });
     child.on("close", (code) => {
-      clearTimeout(timeout);
-      clearTimeout(killTimer);
-      clearInterval(memoryTimer);
+      cleanup();
       console.log(`${label}: exit=${code ?? "signal"} peak_container_mb=${peakMb}`);
+      if (signal?.aborted) return reject(new Error("翻译已中止"));
       if (stoppedForMemory) return reject(new Error(`翻译达到 Worker 内存安全上限（${MEMORY_LIMIT_MB} MiB），已停止；请查看 Cloud Run 内存日志`));
       if (Date.now() >= deadline) return reject(new Error("PDF 翻译超过 50 分钟，请缩短文档后重试"));
       if (code === 0) return resolve(stdout);
@@ -149,41 +154,44 @@ function translatorEnv(output) {
   };
 }
 
-async function runTranslator(input, outputDirectory, deadline, pageNumber, totalPages) {
+async function runTranslator(input, outputDirectory, deadline, pageNumber, totalPages, signal) {
   const python = join(process.cwd(), ".venv-pdf2zh", "bin", "python");
   const wrapper = join(process.cwd(), "scripts", "pdf2zh-local.py");
   const output = join(outputDirectory, "paper-mono.pdf");
   await runProcess(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", "openai", "-o", outputDirectory, "-t", "1", "--babeldoc"], {
-    env: translatorEnv(output), deadline, label: `page ${pageNumber}/${totalPages}`,
+    env: translatorEnv(output), deadline, label: `page ${pageNumber}/${totalPages}`, signal,
   });
   return output;
 }
 
-async function translatePages(input, directory, onPageComplete = () => {}, onTotal = () => {}) {
+async function translatePages(input, directory, signal, onPageComplete = () => {}, onTotal = () => {}) {
   const python = join(process.cwd(), ".venv-pdf2zh", "bin", "python");
   const helper = join(process.cwd(), "scripts", "pdf-page-ops.py");
   const translatedDirectory = join(directory, "translated-pages");
   await mkdir(translatedDirectory);
   const deadline = Date.now() + MAX_TRANSLATION_MS;
-  const countText = await runProcess(python, [helper, "count", input], { deadline, label: "count PDF pages" });
+  const countText = await runProcess(python, [helper, "count", input], { deadline, label: "count PDF pages", signal });
   const count = Number(countText.trim());
   if (!Number.isSafeInteger(count) || count < 1) throw new Error("无法读取 PDF 页数");
   onTotal(count);
   const translatedPages = [];
   for (let page = 1; page <= count; page++) {
+    signal.throwIfAborted();
     const pageDirectory = join(translatedDirectory, `page-${String(page).padStart(5, "0")}`);
     await mkdir(pageDirectory);
     const source = join(pageDirectory, "source.pdf");
-    await runProcess(python, [helper, "extract", input, String(page), source], { deadline, label: `extract page ${page}/${count}` });
-    const output = await runTranslator(source, pageDirectory, deadline, page, count);
+    await runProcess(python, [helper, "extract", input, String(page), source], { deadline, label: `extract page ${page}/${count}`, signal });
+    const output = await runTranslator(source, pageDirectory, deadline, page, count, signal);
     await rm(source);
-    await runProcess(python, [helper, "compact", output], { deadline, label: `compact page ${page}/${count}` });
+    await runProcess(python, [helper, "compact", output], { deadline, label: `compact page ${page}/${count}`, signal });
     translatedPages.push(output);
+    const preview = join(directory, `paper-preview-${String(page).padStart(5, "0")}.pdf`);
+    await runProcess(python, [helper, "merge", preview, ...translatedPages], { deadline, label: `merge preview ${page}/${count}`, signal });
     console.log(`translated page ${page}/${count}`);
-    onPageComplete(page, count);
+    await onPageComplete(page, count, preview);
   }
   const merged = join(directory, "paper-mono.pdf");
-  await runProcess(python, [helper, "merge", merged, ...translatedPages], { deadline, label: "merge PDF" });
+  await runProcess(python, [helper, "merge", merged, ...translatedPages], { deadline, label: "merge PDF", signal });
   return merged;
 }
 
@@ -205,14 +213,14 @@ async function assertOutput(output) {
   });
 }
 
-async function upload(destinationUrl, output) {
+async function upload(destinationUrl, output, signal) {
   const { size } = await stat(output);
   const response = await fetch(destinationUrl, {
     method: "PUT",
     headers: { "content-type": "application/pdf", "content-length": String(size) },
     body: createReadStream(output),
     duplex: "half",
-    signal: AbortSignal.timeout(10 * 60_000),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]),
   });
   if (!response.ok) throw new Error(`无法保存译文 PDF（HTTP ${response.status}）`);
 }
@@ -229,21 +237,32 @@ async function translate(request, response) {
     response.write(`${JSON.stringify(event)}\n`);
   };
   const directory = await mkdtemp(join(tmpdir(), "paperly-worker-"));
+  const controller = new AbortController();
+  const abortIfDisconnected = () => {
+    if (!response.writableEnded) controller.abort(new Error("客户端已中止翻译"));
+  };
+  request.on("aborted", abortIfDisconnected);
+  response.on("close", abortIfDisconnected);
   try {
     const body = await readJson(request);
     const sourceUrl = checkedHttpsUrl(body.sourceUrl, "sourceUrl");
     const destinationUrl = checkedHttpsUrl(body.destinationUrl, "destinationUrl");
+    const destinationPreviewUrl = checkedHttpsUrl(body.destinationPreviewUrl, "destinationPreviewUrl");
     sendEvent({ type: "started" });
     const input = join(directory, "paper.pdf");
-    await download(sourceUrl, input);
+    await download(sourceUrl, input, controller.signal);
     const output = await translatePages(
       input,
       directory,
-      (page, total) => sendEvent({ type: "page", page, total }),
+      controller.signal,
+      async (page, total, preview) => {
+        await upload(destinationPreviewUrl, preview, controller.signal);
+        sendEvent({ type: "page", page, total });
+      },
       (total) => sendEvent({ type: "total", total }),
     );
     await assertOutput(output);
-    await upload(destinationUrl, output);
+    await upload(destinationUrl, output, controller.signal);
     if (streaming) {
       sendEvent({ type: "done" });
       response.end();
@@ -252,6 +271,7 @@ async function translate(request, response) {
     }
   } catch (error) {
     console.error(error);
+    if (controller.signal.aborted && response.destroyed) return;
     const message = error instanceof Error ? error.message : "PDF 翻译失败";
     if (response.headersSent) {
       sendEvent({ type: "error", error: message });
@@ -260,6 +280,8 @@ async function translate(request, response) {
       json(response, 422, { error: message });
     }
   } finally {
+    request.off("aborted", abortIfDisconnected);
+    response.off("close", abortIfDisconnected);
     await rm(directory, { recursive: true, force: true });
   }
 }

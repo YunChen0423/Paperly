@@ -16,12 +16,20 @@ export async function withDatabaseReadState<T>(load: () => Promise<T>): Promise<
 }
 
 export async function tryDatabaseReadState<T>(load: () => Promise<T>): Promise<{ result: T; stale: boolean; unavailable?: never } | { unavailable: true; result?: never; stale?: never }> {
-  try {
-    return await withDatabaseReadState(load);
-  } catch (error) {
-    if (error instanceof Error && /JWT issued at future|PGRST303/.test(error.message)) return { unavailable: true };
-    throw error;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await withDatabaseReadState(load);
+    } catch (error) {
+      const message = error instanceof Error
+        ? `${error.name}: ${error.message} ${error.cause instanceof Error ? error.cause.message : ""}`
+        : String(error);
+      const transient = /JWT issued at future|PGRST303|fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR|network/i.test(message);
+      if (!transient) throw error;
+      if (attempt === 2) return { unavailable: true };
+      await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+    }
   }
+  return { unavailable: true };
 }
 
 function staleResponse(key: string | null): Response | null {

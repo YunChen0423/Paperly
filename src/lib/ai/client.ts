@@ -46,7 +46,12 @@ export async function generateText(
     /\/+$/,
     "",
   );
-  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  const configuredModel = process.env.OPENAI_MODEL;
+  // Keep existing deployments that still carry the former Pro setting on the
+  // faster Flash tier without preventing an explicit different model choice.
+  const model = baseUrl.includes("api.deepseek.com") && (!configuredModel || configuredModel === "deepseek-v4-pro")
+    ? "deepseek-v4-flash"
+    : configuredModel || "gpt-4o-mini";
 
   await consumeAiQuota();
 

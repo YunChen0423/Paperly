@@ -1,6 +1,6 @@
 "use server";
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -81,13 +81,16 @@ async function assertChineseTranslation(bytes: Buffer): Promise<void> {
 }
 
 export type TranslationStatus = {
-  state: "idle" | "running" | "ready" | "error";
+  state: "idle" | "running" | "ready" | "error" | "cancelled";
   progress: number;
   stage: string;
   current: number | null;
   total: number | null;
   url: string | null;
   error: string | null;
+  mode: TranslationMode | null;
+  previewUrl: string | null;
+  previewPages: number;
 };
 
 type PendingTranslation = { paperId: string; pdfSource: string; ownerId: string | null; job: TranslationStatus; mode: TranslationMode };
@@ -95,15 +98,25 @@ const jobStore = globalThis as typeof globalThis & {
   __paperlyTranslationJobs?: Map<string, TranslationStatus>;
   __paperlyTranslationQueue?: PendingTranslation[];
   __paperlyTranslationActive?: boolean;
+  __paperlyTranslationActivePaperId?: string;
+  __paperlyTranslationActiveJob?: TranslationStatus;
+  __paperlyTranslationProcesses?: Map<string, ChildProcess>;
+  __paperlyTranslationAbortControllers?: Map<string, AbortController>;
 };
 const jobs = jobStore.__paperlyTranslationJobs ??= new Map<string, TranslationStatus>();
 const queue = jobStore.__paperlyTranslationQueue ??= [];
+const processes = jobStore.__paperlyTranslationProcesses ??= new Map<string, ChildProcess>();
+const abortControllers = jobStore.__paperlyTranslationAbortControllers ??= new Map<string, AbortController>();
 
-function status(state: TranslationStatus["state"]): TranslationStatus {
-  return { state, progress: 0, stage: "", current: null, total: null, url: null, error: null };
+function status(state: TranslationStatus["state"], mode: TranslationMode | null = null): TranslationStatus {
+  return { state, progress: 0, stage: "", current: null, total: null, url: null, error: null, mode, previewUrl: null, previewPages: 0 };
 }
 
-function runTranslator(input: string, outputDirectory: string, mode: TranslationMode, onProgress: (progress: { progress: number; stage: string; current: number | null; total: number | null }) => void): Promise<void> {
+function translationWasCancelled(paperId: string, job: TranslationStatus): boolean {
+  return job.state === "cancelled" || jobs.get(paperId)?.state === "cancelled";
+}
+
+function runTranslator(paperId: string, input: string, outputDirectory: string, mode: TranslationMode, job: TranslationStatus, onProgress: (progress: { progress: number; stage: string; current: number | null; total: number | null }) => void): Promise<void> {
   const root = process.cwd();
   const python = join(root, ".venv-pdf2zh", "bin", "python");
   const wrapper = join(root, "scripts", "pdf2zh-local.py");
@@ -117,6 +130,7 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
         ...process.env,
         PAPERLY_TRANSLATION_MODE: mode,
         PAPERLY_TRANSLATION_OUTPUT: join(outputDirectory, "paper-mono.pdf"),
+        PAPERLY_TRANSLATION_PARTIAL_DIR: outputDirectory,
         PAPERLY_TRANSLATION_RUNTIME_HOME: join(root, ".local-pdf2zh", "runtime-home"),
         ...(mode === "local" ? { OLLAMA_HOST: config.baseUrl, OLLAMA_MODEL: config.model } : {}),
         ...(mode === "hunyuan" ? { OPENAI_API_KEY: config.apiKey, OPENAI_BASE_URL: config.baseUrl, OPENAI_MODEL: config.model } : {}),
@@ -127,9 +141,11 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    processes.set(paperId, child);
     let pending = "";
     let diagnosticTail = "";
     let reportedError = "";
+    let previewUploads = Promise.resolve();
     child.stdout?.on("data", (chunk: Buffer) => {
       // Some pdf2zh translators print their actual provider error to stdout.
       // Keep only a short in-memory tail; do not forward verbose PDF logs.
@@ -145,6 +161,28 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
         const errorMarker = line.indexOf("PAPERLY_ERROR:");
         if (errorMarker >= 0) {
           reportedError = line.slice(errorMarker + "PAPERLY_ERROR:".length).trim();
+        }
+        const partMarker = line.indexOf("PAPERLY_PART:");
+        if (partMarker >= 0) {
+          try {
+            const event = JSON.parse(line.slice(partMarker + "PAPERLY_PART:".length)) as { current?: number; total?: number; path?: string };
+            if (mode === "local" && event.path && Number.isSafeInteger(event.current) && Number.isSafeInteger(event.total)) {
+              const current = event.current!;
+              const total = event.total!;
+              const path = event.path;
+              previewUploads = previewUploads.then(async () => {
+                if (job.state !== "running") return;
+                const bytes = await readFile(path);
+                await uploadPaperFile(paperId, "translation-preview-local", bytes, "application/pdf");
+                if (job.state !== "running" || current < job.previewPages) return;
+                job.previewUrl = paperFileUrl(paperId, "translation-preview-local");
+                job.previewPages = current;
+                job.current = current;
+                job.total = total;
+                job.stage = "已生成可预览页面";
+              }).catch(() => { /* A preview failure must not discard the final translation. */ });
+            }
+          } catch { /* Ignore malformed partial-preview events. */ }
         }
         const marker = line.indexOf("PAPERLY_PROGRESS:");
         if (marker < 0) continue;
@@ -188,6 +226,7 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
       clearTimeout(timeout);
       clearTimeout(killTimer);
       clearInterval(memoryTimer);
+      if (processes.get(paperId) === child) processes.delete(paperId);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         reject(new Error(mode === "hunyuan"
           ? "PDF 翻译运行时未安装；请重新部署服务以完成 Python 依赖安装。"
@@ -196,10 +235,12 @@ function runTranslator(input: string, outputDirectory: string, mode: Translation
       }
       reject(error);
     });
-    child.on("exit", (code) => {
+    child.on("exit", async (code) => {
       clearTimeout(timeout);
       clearTimeout(killTimer);
       clearInterval(memoryTimer);
+      if (processes.get(paperId) === child) processes.delete(paperId);
+      await previewUploads;
       if (code === 0) resolve();
       else {
         const paperlyErrors = [...diagnosticTail.matchAll(/PAPERLY_ERROR:([^\r\n]+)/g)];
@@ -242,6 +283,9 @@ async function runCloudTranslation(
   job.progress = 5;
   const sourceUrl = await readablePaperFileUrl(pdfSource, paperId);
   const destinationUrl = await signedPaperUploadUrl(paperId, "translation-hunyuan");
+  const destinationPreviewUrl = await signedPaperUploadUrl(paperId, "translation-preview-hunyuan");
+  const controller = new AbortController();
+  abortControllers.set(paperId, controller);
   const response = await fetch(`${workerUrl}/translate`, {
     method: "POST",
     headers: {
@@ -249,8 +293,8 @@ async function runCloudTranslation(
       "content-type": "application/json",
       accept: "application/x-ndjson",
     },
-    body: JSON.stringify({ sourceUrl, destinationUrl }),
-    signal: AbortSignal.timeout(55 * 60_000),
+    body: JSON.stringify({ sourceUrl, destinationUrl, destinationPreviewUrl }),
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(55 * 60_000)]),
   });
   if (response.ok && response.headers.get("content-type")?.includes("application/x-ndjson")) {
     if (!response.body) throw new Error("云端翻译服务未返回进度数据");
@@ -273,6 +317,8 @@ async function runCloudTranslation(
         job.total = event.total!;
         job.progress = Math.min(95, 5 + Math.floor(event.page! / event.total! * 90));
         job.stage = "已翻译页面";
+        job.previewUrl = paperFileUrl(paperId, "translation-preview-hunyuan");
+        job.previewPages = event.page!;
       }
     };
     while (true) {
@@ -341,13 +387,18 @@ async function saveTranslationResult(
 
 async function translatePdf(paperId: string, pdfSource: string, ownerId: string | null, job: TranslationStatus, mode: TranslationMode): Promise<string> {
   if (mode === "hunyuan" && process.env.PDF_TRANSLATION_WORKER_URL) {
-    const url = await runCloudTranslation(paperId, pdfSource, job);
-    await saveTranslationResult(paperId, pdfSource, ownerId, mode, url);
-    return url;
+    try {
+      const url = await runCloudTranslation(paperId, pdfSource, job);
+      await saveTranslationResult(paperId, pdfSource, ownerId, mode, url);
+      return url;
+    } finally {
+      abortControllers.delete(paperId);
+    }
   }
   if (mode === "local") {
     job.stage = "启动本地 Qwen";
     await ensureLocalTranslator();
+    if (translationWasCancelled(paperId, job)) throw new Error("翻译已中止");
   }
   const directory = await mkdtemp(join(tmpdir(), "paperly-translation-"));
   try {
@@ -356,8 +407,10 @@ async function translatePdf(paperId: string, pdfSource: string, ownerId: string 
     if (!response.ok || Number(response.headers.get("content-length") || 0) > MAX_PDF_BYTES) throw new Error("PDF 不可读取或超过 50 MB");
     const input = join(directory, "paper.pdf");
     await downloadPdf(response, input);
+    if (translationWasCancelled(paperId, job)) throw new Error("翻译已中止");
     job.stage = "解析与翻译 PDF";
-    await runTranslator(input, directory, mode, (progress) => Object.assign(job, progress));
+    await runTranslator(paperId, input, directory, mode, job, (progress) => Object.assign(job, progress));
+    if (translationWasCancelled(paperId, job)) throw new Error("翻译已中止");
     job.stage = "保存译文";
     job.progress = 99;
     const translated = await readFile(join(directory, "paper-mono.pdf"));
@@ -376,18 +429,40 @@ async function drainTranslationQueue(): Promise<void> {
   jobStore.__paperlyTranslationActive = true;
   try {
     for (let pending = queue.shift(); pending; pending = queue.shift()) {
+      jobStore.__paperlyTranslationActivePaperId = pending.paperId;
+      jobStore.__paperlyTranslationActiveJob = pending.job;
       pending.job.stage = "下载原文";
       try {
         const url = await translatePdf(pending.paperId, pending.pdfSource, pending.ownerId, pending.job, pending.mode ?? "local");
-        Object.assign(pending.job, { state: "ready", progress: 100, stage: "已保存", url });
+        if (pending.job.state !== "cancelled") Object.assign(pending.job, { state: "ready", progress: 100, stage: "已保存", url });
       } catch (error) {
-        Object.assign(pending.job, { state: "error", error: error instanceof Error ? error.message : "PDF 翻译失败" });
+        if (pending.job.state !== "cancelled") Object.assign(pending.job, { state: "error", error: error instanceof Error ? error.message : "PDF 翻译失败" });
       }
     }
   } finally {
+    jobStore.__paperlyTranslationActivePaperId = undefined;
+    jobStore.__paperlyTranslationActiveJob = undefined;
     jobStore.__paperlyTranslationActive = false;
     if (queue.length) void drainTranslationQueue();
   }
+}
+
+function ensureTranslationQueueIsDraining(): void {
+  // `globalThis` keeps jobs alive across Next.js dev hot reloads. A reload can,
+  // however, leave the old boolean lock behind after its async drain vanished.
+  // Recover only when every running job is still queued and there is no child
+  // process/network request that could represent real work.
+  const onlyQueuedJobs = [...jobs.values()].every((job) => job.state !== "running" || job.stage === "排队中");
+  if (
+    jobStore.__paperlyTranslationActive
+    && (!jobStore.__paperlyTranslationActiveJob || jobStore.__paperlyTranslationActiveJob.state !== "running")
+    && processes.size === 0
+    && abortControllers.size === 0
+    && onlyQueuedJobs
+  ) {
+    jobStore.__paperlyTranslationActive = false;
+  }
+  void drainTranslationQueue();
 }
 
 export async function startTranslatePdfAction(paperId: string, options?: { mode?: TranslationMode }): Promise<TranslationStatus> {
@@ -419,20 +494,45 @@ export async function startTranslatePdfAction(paperId: string, options?: { mode?
         __translated_pdf_validation: "valid",
       } });
     }
-    return { ...status("ready"), progress: 100, url: cached.url };
+    return { ...status("ready", mode), progress: 100, url: cached.url };
   }
   const existing = jobs.get(paperId);
-  if (existing?.state === "running") return { ...existing };
+  if (existing?.state === "running") {
+    ensureTranslationQueueIsDraining();
+    return { ...existing };
+  }
   if (mode === "hunyuan") await consumeAiQuota();
-  const job = status("running");
+  const job = status("running", mode);
   job.stage = "排队中";
   jobs.set(paperId, job);
   queue.push({ paperId, pdfSource: paper.pdf_source, ownerId, job, mode });
-  void drainTranslationQueue();
+  ensureTranslationQueueIsDraining();
   return { ...job };
 }
 
 export async function getTranslatePdfStatusAction(paperId: string): Promise<TranslationStatus> {
   if (!(await getPaper(paperId))) throw new Error("找不到论文");
   return { ...(jobs.get(paperId) ?? status("idle")) };
+}
+
+export async function cancelTranslatePdfAction(paperId: string): Promise<TranslationStatus> {
+  if (!(await getPaper(paperId))) throw new Error("找不到论文");
+  const job = jobs.get(paperId);
+  if (!job || job.state !== "running") return { ...(job ?? status("idle")) };
+
+  for (let index = queue.length - 1; index >= 0; index -= 1) {
+    if (queue[index]?.paperId === paperId) queue.splice(index, 1);
+  }
+  Object.assign(job, { state: "cancelled", stage: "已中止", error: null });
+  abortControllers.get(paperId)?.abort(new Error("用户已中止翻译"));
+  const child = processes.get(paperId);
+  if (child) {
+    child.kill("SIGTERM");
+    setTimeout(() => { if (processes.get(paperId) === child) child.kill("SIGKILL"); }, 5000);
+  }
+  if (jobStore.__paperlyTranslationActive && !jobStore.__paperlyTranslationActiveJob && processes.size === 0 && abortControllers.size === 0) {
+    jobStore.__paperlyTranslationActivePaperId = undefined;
+    jobStore.__paperlyTranslationActive = false;
+  }
+  return { ...job };
 }

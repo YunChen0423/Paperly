@@ -74,10 +74,20 @@ export function ContinuousPDFPage({
         canvas.height = Math.floor(viewport.height * ratio);
         canvas.style.width = `${viewport.width}px`;
         canvas.style.height = `${viewport.height}px`;
+        canvas.style.backgroundColor = "white";
         const context = canvas.getContext("2d");
         if (!context) throw new Error("无法创建 PDF 画布");
+        context.save();
+        context.fillStyle = "white";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.restore();
         layer.appendChild(canvas);
-        renderTask = pdfPage.render({ canvasContext: context, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] });
+        renderTask = pdfPage.render({
+          canvasContext: context,
+          viewport,
+          transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0],
+          background: "rgb(255, 255, 255)",
+        });
         await renderTask.promise;
         if (cancelled) return;
         const textContainer = window.document.createElement("div");
@@ -99,7 +109,7 @@ export function ContinuousPDFPage({
     };
   }, [document, pageNumber, scale, nearby, renderVersion, onRendered]);
 
-  return <div data-pdf-page={pageNumber} className="relative mx-auto shrink-0 bg-white shadow" style={{ width: size.width, height: size.height }}>
+  return <div data-pdf-page={pageNumber} className="relative mx-auto shrink-0 overflow-hidden bg-white shadow" style={{ width: size.width, height: size.height }}>
     <div ref={layerRef} {...layerProps} className={`relative h-full w-full ${layerProps?.className ?? ""}`} />
     {children}
   </div>;

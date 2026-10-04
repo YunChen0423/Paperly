@@ -43,8 +43,8 @@ HUNYUAN_BASE_URL=https://tokenhub.tencentmaas.com/v1
 HUNYUAN_MODEL=hy-mt2-pro
 
 OPENAI_API_KEY
-OPENAI_BASE_URL
-OPENAI_MODEL
+OPENAI_BASE_URL=https://api.deepseek.com
+OPENAI_MODEL=deepseek-v4-flash
 ```
 
 When `PDF_TRANSLATION_WORKER_URL` is configured, high-memory PDF processing runs

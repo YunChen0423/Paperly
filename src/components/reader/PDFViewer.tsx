@@ -9,7 +9,7 @@ import {
   type PDFDocumentProxy,
 } from "pdfjs-dist";
 import { Button } from "@/components/ui/button";
-import { Check, ChevronDown, Highlighter, Languages, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, Columns2, FileText, Highlighter, Languages, LoaderCircle, Square } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,7 +32,7 @@ import { HighlightList } from "./HighlightList";
 import { TranslatedPDFPane } from "./TranslatedPDFPane";
 import { ContinuousPDFPage } from "./ContinuousPDFPage";
 import { setPaperCoverAction } from "@/features/papers/set-paper-cover-action";
-import { getTranslatePdfStatusAction, startTranslatePdfAction, type TranslationMode, type TranslationStatus } from "@/features/papers/translate-pdf-action";
+import { cancelTranslatePdfAction, getTranslatePdfStatusAction, startTranslatePdfAction, type TranslationMode, type TranslationStatus } from "@/features/papers/translate-pdf-action";
 import { selectedTranslationMode, validTranslationVariants } from "@/features/papers/translation-cache";
 import { createHighlightAction } from "@/features/highlights/highlight-actions";
 import {
@@ -54,6 +54,7 @@ type SelectionState = {
 
 type CoverRect = { x: number; y: number; width: number; height: number };
 type PdfSurface = "source" | "translated";
+type PdfViewMode = "source" | "translated" | "split";
 type Matrix = [number, number, number, number, number, number];
 
 function multiplyMatrix(left: Matrix, right: Matrix): Matrix {
@@ -98,6 +99,10 @@ function translationStageLabel(stage?: string): string {
   if (stage.includes("Typesetting") || stage.includes("drawing")) return "排版生成 PDF";
   if (stage.includes("Fonts")) return "嵌入字体";
   return stage;
+}
+
+function translationModeLabel(mode?: TranslationMode | null): string {
+  return mode === "hunyuan" ? "混元 API" : "本地 Qwen";
 }
 
 function synchronizedPosition(source: HTMLDivElement, target: HTMLDivElement): { top: number; left: number; page: number | null } {
@@ -182,11 +187,17 @@ export function PDFViewer({
     : savedTranslationVariants.local ? "local" : savedTranslationVariants.hunyuan ? "hunyuan" : null;
   const [showHighlights, setShowHighlights] = useState(false);
   const [translatedPdfUrl, setTranslatedPdfUrl] = useState<string | null>(initialTranslationMode ? savedTranslationVariants[initialTranslationMode]?.url ?? null : null);
-  const [showTranslatedPdf, setShowTranslatedPdf] = useState(initialTranslationMode !== null);
+  const [pdfViewMode, setPdfViewMode] = useState<PdfViewMode>(initialTranslationMode ? "split" : "source");
   const [selectedMode, setSelectedMode] = useState<TranslationMode | null>(initialTranslationMode);
   const [generatedModes, setGeneratedModes] = useState<Record<TranslationMode, boolean>>({ local: Boolean(savedTranslationVariants.local), hunyuan: Boolean(savedTranslationVariants.hunyuan) });
   const [switchingMode, setSwitchingMode] = useState<TranslationMode | null>(null);
   const pendingTranslationModeRef = useRef<TranslationMode | null>(null);
+  const pendingViewModeRef = useRef<PdfViewMode | null>(null);
+  const stableTranslationRef = useRef<{ mode: TranslationMode | null; url: string | null }>({
+    mode: initialTranslationMode,
+    url: initialTranslationMode ? savedTranslationVariants[initialTranslationMode]?.url ?? null : null,
+  });
+  const previewPagesRef = useRef(0);
   const [translatingPdf, setTranslatingPdf] = useState(false);
   const [translationStatus, setTranslationStatus] = useState<TranslationStatus | null>(null);
   const [translateError, setTranslateError] = useState<string | null>(null);
@@ -294,9 +305,10 @@ export function PDFViewer({
       setTranslationStatus(result);
       if (result.state === "ready" && result.url) {
         setTranslatedPdfUrl(result.url);
-        setShowTranslatedPdf(true);
-        setSelectedMode("local");
-        setGeneratedModes((current) => ({ ...current, local: true }));
+        const completedMode = result.mode ?? "local";
+        setSelectedMode(completedMode);
+        setGeneratedModes((current) => ({ ...current, [completedMode]: true }));
+        stableTranslationRef.current = { mode: completedMode, url: result.url };
       } else if (result.state === "running") {
         pendingTranslationModeRef.current = "local";
         setTranslatingPdf(true);
@@ -326,16 +338,30 @@ export function PDFViewer({
     const timer = window.setInterval(() => {
       void getTranslatePdfStatusAction(paper.id).then((result) => {
         setTranslationStatus(result);
+        if (result.state === "running" && result.previewUrl && result.previewPages > previewPagesRef.current) {
+          previewPagesRef.current = result.previewPages;
+          setTranslationRevision(Date.now());
+          setTranslatedPdfUrl(`${result.previewUrl}?revision=${result.previewPages}`);
+          setSelectedMode(result.mode);
+          setPdfViewMode((current) => pendingViewModeRef.current ?? (current === "source" ? "split" : current));
+          pendingViewModeRef.current = null;
+        }
         if (result.state === "ready" && result.url) {
-          const completedMode = pendingTranslationModeRef.current ?? "local";
+          const completedMode = result.mode ?? pendingTranslationModeRef.current ?? "local";
           setTranslationRevision(Date.now());
           setTranslatedPdfUrl(result.url);
-          setShowTranslatedPdf(true);
+          setPdfViewMode((current) => pendingViewModeRef.current ?? current);
+          pendingViewModeRef.current = null;
           setSelectedMode(completedMode);
           setGeneratedModes((current) => ({ ...current, [completedMode]: true }));
+          stableTranslationRef.current = { mode: completedMode, url: result.url };
+          previewPagesRef.current = 0;
           pendingTranslationModeRef.current = null;
           setTranslatingPdf(false);
           router.refresh();
+        } else if (result.state === "cancelled") {
+          setTranslatingPdf(false);
+          previewPagesRef.current = 0;
         } else if (result.state === "error" || result.state === "idle") {
           setTranslateError(result.error || "翻译任务已中断，请重试");
           setTranslatingPdf(false);
@@ -427,12 +453,11 @@ export function PDFViewer({
   }, [pdfDoc]);
 
   function scrollToPage(nextPage: number) {
-    const target = scrollRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${nextPage}"]`);
-    if (!target || !scrollRef.current) return;
-    scrollRef.current.scrollTop += target.getBoundingClientRect().top - scrollRef.current.getBoundingClientRect().top - 24;
-    const translatedTarget = translatedScrollRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${nextPage}"]`);
-    if (translatedTarget && translatedScrollRef.current) {
-      translatedScrollRef.current.scrollTop += translatedTarget.getBoundingClientRect().top - translatedScrollRef.current.getBoundingClientRect().top - 24;
+    for (const root of [scrollRef.current, translatedScrollRef.current]) {
+      const target = root?.querySelector<HTMLElement>(`[data-pdf-page="${nextPage}"]`);
+      if (target && root) {
+        root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - 24;
+      }
     }
     setPage(nextPage);
   }
@@ -455,6 +480,44 @@ export function PDFViewer({
     if (current && current !== page) setPage(current);
   }
 
+  const handlePdfZoomWheel = useCallback((event: WheelEvent) => {
+    // Browsers expose a trackpad pinch as a wheel event with ctrlKey set.
+    // Keep ordinary two-finger scrolling untouched.
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    userZoomedRef.current = true;
+
+    const root = event.currentTarget as HTMLDivElement;
+    const bounds = root.getBoundingClientRect();
+    const pointerX = event.clientX - bounds.left;
+    const pointerY = event.clientY - bounds.top;
+    const anchorX = (root.scrollLeft + pointerX) / Math.max(1, root.scrollWidth);
+    const anchorY = (root.scrollTop + pointerY) / Math.max(1, root.scrollHeight);
+    const sensitivity = event.deltaMode === 1 ? 0.04 : 0.002;
+
+    setScale((current) => {
+      const next = Math.max(0.1, Math.min(3, current * Math.exp(-event.deltaY * sensitivity)));
+      return Math.round(next * 1000) / 1000;
+    });
+
+    // ContinuousPDFPage updates its measured page size in an effect, so wait
+    // two frames before restoring the document point below the gesture.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      root.scrollLeft = anchorX * root.scrollWidth - pointerX;
+      root.scrollTop = anchorY * root.scrollHeight - pointerY;
+    }));
+  }, []);
+
+  useEffect(() => {
+    const roots = [scrollRef.current, translatedScrollRef.current].filter(
+      (root): root is HTMLDivElement => Boolean(root),
+    );
+    for (const root of roots) root.addEventListener("wheel", handlePdfZoomWheel, { passive: false });
+    return () => {
+      for (const root of roots) root.removeEventListener("wheel", handlePdfZoomWheel);
+    };
+  }, [handlePdfZoomWheel, pdfViewMode, translatedPdfUrl]);
+
   const alignTranslatedScroll = useCallback(() => {
     const source = scrollRef.current;
     const translated = translatedScrollRef.current;
@@ -464,6 +527,10 @@ export function PDFViewer({
     translated.scrollTop = next.top;
     translated.scrollLeft = next.left;
   }, []);
+
+  useEffect(() => {
+    if (pdfViewMode === "split") requestAnimationFrame(alignTranslatedScroll);
+  }, [pdfViewMode, alignTranslatedScroll]);
 
   function handleMouseUp(event: React.MouseEvent<HTMLDivElement>, pageNumber: number) {
     if (coverMode) return;
@@ -499,18 +566,29 @@ export function PDFViewer({
     });
   }
 
-  async function toggleTranslatedPdf() {
-    if (showTranslatedPdf) { setShowTranslatedPdf(false); return; }
-    if (translatedPdfUrl) { setShowTranslatedPdf(true); return; }
+  async function selectPdfViewMode(mode: PdfViewMode) {
+    if (mode === "source") {
+      pendingViewModeRef.current = null;
+      setPdfViewMode("source");
+      return;
+    }
+    if (translatedPdfUrl) {
+      setPdfViewMode(mode);
+      return;
+    }
+    pendingViewModeRef.current = mode;
     setTranslateError(null);
     try {
       const result = await startTranslatePdfAction(paper.id, { mode: defaultTranslationMode });
       setTranslationStatus(result);
       if (result.state === "ready" && result.url) {
         setTranslatedPdfUrl(result.url);
-        setShowTranslatedPdf(true);
-        setSelectedMode(defaultTranslationMode);
-        setGeneratedModes((current) => ({ ...current, [defaultTranslationMode]: true }));
+        setPdfViewMode(mode);
+        pendingViewModeRef.current = null;
+        const completedMode = result.mode ?? defaultTranslationMode;
+        setSelectedMode(completedMode);
+        setGeneratedModes((current) => ({ ...current, [completedMode]: true }));
+        stableTranslationRef.current = { mode: completedMode, url: result.url };
       } else if (result.state === "running") {
         pendingTranslationModeRef.current = defaultTranslationMode;
         setTranslatingPdf(true);
@@ -522,9 +600,23 @@ export function PDFViewer({
     }
   }
 
+  function cyclePdfViewMode() {
+    const nextMode: PdfViewMode = pdfViewMode === "source"
+      ? "translated"
+      : pdfViewMode === "translated" ? "split" : "source";
+    void selectPdfViewMode(nextMode);
+  }
+
   async function replaceTranslation(mode: TranslationMode) {
+    if (translatingPdf) {
+      const activeMode = translationStatus?.mode ?? pendingTranslationModeRef.current;
+      if (activeMode === mode) return;
+      await cancelTranslatePdfAction(paper.id);
+      setTranslatingPdf(false);
+      previewPagesRef.current = 0;
+    }
     if (mode === selectedMode && translatedPdfUrl) {
-      setShowTranslatedPdf(true);
+      if (pdfViewMode === "source") setPdfViewMode("split");
       return;
     }
     setTranslateError(null);
@@ -540,9 +632,10 @@ export function PDFViewer({
         setSwitchingMode(null);
         if (result.state === "ready" && result.url) {
           setTranslatedPdfUrl(result.url);
-          setShowTranslatedPdf(true);
+          if (pdfViewMode === "source") setPdfViewMode("split");
           setSelectedMode(mode);
           setGeneratedModes((current) => ({ ...current, [mode]: true }));
+          stableTranslationRef.current = { mode, url: result.url };
           pendingTranslationModeRef.current = null;
           router.refresh();
         }
@@ -555,6 +648,25 @@ export function PDFViewer({
       setTranslatingPdf(false);
       setSwitchingMode(null);
       setTranslateError(err instanceof Error ? err.message : "无法开始翻译");
+    }
+  }
+
+  async function cancelTranslation() {
+    try {
+      const result = await cancelTranslatePdfAction(paper.id);
+      setTranslationStatus(result);
+      setTranslatingPdf(false);
+      setSwitchingMode(null);
+      setTranslateError(null);
+      pendingTranslationModeRef.current = null;
+      pendingViewModeRef.current = null;
+      previewPagesRef.current = 0;
+      const stable = stableTranslationRef.current;
+      setTranslatedPdfUrl(stable.url);
+      setSelectedMode(stable.mode);
+      if (!stable.url && pdfViewMode !== "source") setPdfViewMode("source");
+    } catch (error) {
+      setTranslateError(error instanceof Error ? error.message : "无法中止翻译");
     }
   }
 
@@ -817,28 +929,46 @@ export function PDFViewer({
     );
   }
 
+  const activeTranslationMode = translationStatus?.mode ?? pendingTranslationModeRef.current;
+  const modeIsTranslating = (mode: TranslationMode) => translatingPdf && activeTranslationMode === mode;
+
   return (
     <div className="flex h-full flex-col xl:flex-row">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex items-center justify-between border-b">
           <PDFToolbar page={page} numPages={numPages} onPageChange={scrollToPage} scale={scale} onScaleChange={(next) => { userZoomedRef.current = true; setScale(next); }} />
           {(detailMode || compact) && <div className="ml-auto flex shrink-0 items-center gap-1 pr-2">
-            <div className={`flex overflow-hidden rounded-md ${showTranslatedPdf ? "bg-secondary text-secondary-foreground shadow-sm" : ""}`}>
-              <Button className="rounded-r-none shadow-none" size="icon" variant={showTranslatedPdf ? "secondary" : "ghost"} disabled={translatingPdf || switchingMode !== null} aria-label={showTranslatedPdf ? "收起对照译文 PDF" : "显示对照译文 PDF"} title={translatingPdf ? `翻译中 ${translationStatus?.progress ?? 0}%` : switchingMode ? "正在切换译文" : "对照译文 PDF"} onClick={() => void toggleTranslatedPdf()}><Languages className={translatingPdf ? "h-4 w-4 animate-pulse" : "h-4 w-4"} /></Button>
+            <div className="flex overflow-hidden rounded-md border bg-background shadow-sm" role="group" aria-label="PDF 显示方式">
+              <Button
+                className={`h-9 rounded-none border-0 px-2 text-xs shadow-none ${translatingPdf ? "min-w-[92px] text-destructive hover:text-destructive" : "min-w-[70px]"}`}
+                size="sm"
+                variant="ghost"
+                disabled={switchingMode !== null}
+                aria-label={translatingPdf ? "停止翻译" : `当前${pdfViewMode === "source" ? "只显示原文" : pdfViewMode === "translated" ? "只显示译文" : "同时显示原文和译文"}，点击切换`}
+                title={translatingPdf ? `停止${translationModeLabel(activeTranslationMode)}（${translationStatus?.progress ?? 0}%）` : `当前：${pdfViewMode === "source" ? "原文" : pdfViewMode === "translated" ? "译文" : "对照"}；点击切换`}
+                onClick={translatingPdf ? () => void cancelTranslation() : cyclePdfViewMode}
+              >
+                {translatingPdf ? <Square className="h-3.5 w-3.5 fill-current" /> : pdfViewMode === "source" ? <FileText className="h-3.5 w-3.5" /> : pdfViewMode === "translated" ? <Languages className="h-3.5 w-3.5" /> : <Columns2 className="h-3.5 w-3.5" />}
+                {translatingPdf ? "停止翻译" : pdfViewMode === "source" ? "原文" : pdfViewMode === "translated" ? "译文" : "对照"}
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button className="h-9 w-6 rounded-l-none border-l border-border/60 px-0 shadow-none" size="icon" variant={showTranslatedPdf ? "secondary" : "ghost"} disabled={translatingPdf || switchingMode !== null} aria-label="选择翻译方式" title="选择翻译方式"><ChevronDown className="h-3.5 w-3.5" /></Button>
+                  <Button className="h-9 w-6 rounded-none border-0 border-l px-0 shadow-none" size="icon" variant="ghost" disabled={switchingMode !== null} aria-label="选择翻译方式" title={translatingPdf ? "切换翻译方式" : "选择翻译方式"}><ChevronDown className="h-3.5 w-3.5" /></Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-72">
-                  <DropdownMenuItem className={`items-start py-2.5 ${selectedMode === "hunyuan" ? "bg-primary/10 focus:bg-primary/15" : ""}`} onSelect={() => void replaceTranslation("hunyuan")}>
-                    <span className="min-w-0 flex-1"><span className={`block font-medium ${selectedMode === "hunyuan" ? "text-primary" : ""}`}>混元API翻译</span><span className="block text-xs leading-relaxed text-muted-foreground">耗时5分钟左右，耗费约0.3元</span></span>
-                    {generatedModes.hunyuan && (selectedMode === "hunyuan"
+                  <DropdownMenuItem disabled={modeIsTranslating("hunyuan")} className={`items-start py-2.5 ${modeIsTranslating("hunyuan") || (!translatingPdf && selectedMode === "hunyuan") ? "bg-primary/10 focus:bg-primary/15" : ""}`} onSelect={() => void replaceTranslation("hunyuan")}>
+                    <span className="min-w-0 flex-1"><span className={`block font-medium ${modeIsTranslating("hunyuan") || (!translatingPdf && selectedMode === "hunyuan") ? "text-primary" : ""}`}>混元API翻译</span><span className="block text-xs leading-relaxed text-muted-foreground">耗时5分钟左右，耗费约0.3元</span></span>
+                    {modeIsTranslating("hunyuan")
+                      ? <span className="mt-0.5 flex shrink-0 items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"><LoaderCircle className="h-3 w-3 animate-spin" />翻译中 {translationStatus?.progress ?? 0}%</span>
+                      : generatedModes.hunyuan && (selectedMode === "hunyuan"
                       ? <span className="mt-0.5 flex shrink-0 items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"><Check className="h-3 w-3" />当前</span>
                       : <span className="mt-0.5 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">已生成</span>)}
                   </DropdownMenuItem>
-                  <DropdownMenuItem disabled={!localTranslationEnabled} className={`items-start py-2.5 ${selectedMode === "local" ? "bg-primary/10 focus:bg-primary/15" : ""}`} onSelect={() => void replaceTranslation("local")}>
-                    <span className="min-w-0 flex-1"><span className={`block font-medium ${selectedMode === "local" ? "text-primary" : ""}`}>本地Qwen翻译</span><span className="block text-xs leading-relaxed text-muted-foreground">{localTranslationEnabled ? "耗时20分钟左右，免费" : "仅本机开发环境可用"}</span></span>
-                    {generatedModes.local && (selectedMode === "local"
+                  <DropdownMenuItem disabled={!localTranslationEnabled || modeIsTranslating("local")} className={`items-start py-2.5 ${modeIsTranslating("local") || (!translatingPdf && selectedMode === "local") ? "bg-primary/10 focus:bg-primary/15" : ""}`} onSelect={() => void replaceTranslation("local")}>
+                    <span className="min-w-0 flex-1"><span className={`block font-medium ${modeIsTranslating("local") || (!translatingPdf && selectedMode === "local") ? "text-primary" : ""}`}>本地Qwen翻译</span><span className="block text-xs leading-relaxed text-muted-foreground">{localTranslationEnabled ? "耗时20分钟左右，免费" : "仅本机开发环境可用"}</span></span>
+                    {modeIsTranslating("local")
+                      ? <span className="mt-0.5 flex shrink-0 items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"><LoaderCircle className="h-3 w-3 animate-spin" />翻译中 {translationStatus?.progress ?? 0}%</span>
+                      : generatedModes.local && (selectedMode === "local"
                       ? <span className="mt-0.5 flex shrink-0 items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"><Check className="h-3 w-3" />当前</span>
                       : <span className="mt-0.5 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">已生成</span>)}
                   </DropdownMenuItem>
@@ -853,7 +983,10 @@ export function PDFViewer({
           {!coverRect && <Button size="sm" variant="ghost" disabled={coverSaving} onClick={() => { coverStartRef.current = null; setCoverMode(false); setHoverCoverRect(null); setCoverMessage(null); }}>取消</Button>}
         </div>}
         {coverMessage && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">{coverMessage}</p>}
-        {translatingPdf && <div role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground"><div>生成中文 PDF · {translationStageLabel(translationStatus?.stage)}{translationStatus?.current !== null && translationStatus?.total ? ` ${translationStatus?.current}/${translationStatus?.total}` : ""} · {translationStatus?.progress ?? 0}%</div><div className="mt-1 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${translationStatus?.progress ?? 0}%` }} /></div></div>}
+        {translatingPdf && <div role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+          <span>{translationModeLabel(activeTranslationMode)} · {translationStageLabel(translationStatus?.stage)}{translationStatus?.current !== null && translationStatus?.total ? ` ${translationStatus?.current}/${translationStatus?.total}` : ""} · {translationStatus?.progress ?? 0}%{translationStatus?.previewPages ? ` · 已可查看 ${translationStatus.previewPages} 页` : ""}</span>
+          <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${translationStatus?.progress ?? 0}%` }} /></div>
+        </div>}
         {translateError && <p role="alert" className="border-b px-3 py-1.5 text-xs text-destructive">{translateError}</p>}
         {compact && sourceLocated === false && page === initialPage && (
           <p className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-900">
@@ -873,9 +1006,9 @@ export function PDFViewer({
           }
           flashNavigatorLocation([scrollRef.current, translatedScrollRef.current], nextPage, top, headingTitle);
         }} />
-        <div ref={scrollRef} onScroll={() => handlePdfScroll("source")} className={`min-w-0 flex-1 overflow-auto overscroll-contain ${showTranslatedPdf && translatedPdfUrl ? "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : ""}`}>
+        {pdfViewMode !== "translated" && <div ref={scrollRef} onScroll={() => handlePdfScroll("source")} className={`min-w-0 flex-1 overflow-auto overscroll-none bg-muted/20 ${pdfViewMode === "split" && translatedPdfUrl ? "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : ""}`}>
           {loading ? (
-            <p className="text-center text-muted-foreground">加载中…</p>
+            <p className="p-6 text-center text-sm text-muted-foreground">加载原文 PDF…</p>
           ) : error ? (
             <p className="text-center text-muted-foreground">{error}</p>
           ) : pdfDoc ? (
@@ -907,8 +1040,8 @@ export function PDFViewer({
               })}
             </div>
           ) : null}
-        </div>
-        {showTranslatedPdf && translatedPdfUrl && <TranslatedPDFPane url={translationRevision ? `${translatedPdfUrl}${translatedPdfUrl.includes("?") ? "&" : "?"}revision=${translationRevision}` : translatedPdfUrl} scale={scale} scrollRef={translatedScrollRef} onScroll={() => handlePdfScroll("translated")} onReady={alignTranslatedScroll} onPageRendered={onTranslatedPageRendered} onDocument={handleTranslatedDocument} layerPropsForPage={pageNumber => ({
+        </div>}
+        {translatedPdfUrl && <TranslatedPDFPane hidden={pdfViewMode === "source"} url={translationRevision ? `${translatedPdfUrl}${translatedPdfUrl.includes("?") ? "&" : "?"}revision=${translationRevision}` : translatedPdfUrl} scale={scale} scrollRef={translatedScrollRef} onScroll={() => handlePdfScroll("translated")} onReady={alignTranslatedScroll} onPageRendered={onTranslatedPageRendered} onDocument={handleTranslatedDocument} layerPropsForPage={pageNumber => ({
           onMouseUp: compact ? undefined : event => handleMouseUp(event, pageNumber),
           onPointerDown: event => handleCoverPointerDown(event, pageNumber, "translated"),
           onPointerMove: event => handleCoverPointerMove(event, pageNumber, "translated"),

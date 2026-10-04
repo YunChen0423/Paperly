@@ -29,7 +29,6 @@ export function AddPaperDialog() {
   const [resultMessage, setResultMessage] = useState<string | null>(null);
   const [duplicates, setDuplicates] = useState<{ id: string; title: string; addedAt: string }[]>([]);
   const [duplicateDialogOpen, setDuplicateDialogOpen] = useState(false);
-  const [useAi, setUseAi] = useState(true);
 
   async function submitUrl() {
     if (!url.trim()) return;
@@ -39,7 +38,6 @@ export function AddPaperDialog() {
     try {
       const form = new FormData();
       form.set("url", url.trim());
-      form.set("useAi", String(useAi));
       const { id, warning, duplicate: existing } = await addPaperFromUrl(form);
       if (existing) {
         setDuplicates([{ id, ...existing }]);
@@ -75,7 +73,6 @@ export function AddPaperDialog() {
           const current = selected[nextIndex++];
           const form = new FormData();
           form.set("file", current);
-          form.set("useAi", String(useAi));
           try {
             const result = await addPaperFromPdf(form);
             if (result.duplicate) duplicates.push({ id: result.id, ...result.duplicate });
@@ -123,10 +120,7 @@ export function AddPaperDialog() {
 
   return (
     <>
-    <Dialog open={open} onOpenChange={(nextOpen) => {
-      if (nextOpen) setUseAi(true);
-      setOpen(nextOpen);
-    }}>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button>
           <Plus />
@@ -191,12 +185,8 @@ export function AddPaperDialog() {
           </TabsContent>
         </Tabs>
 
-        <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" checked={useAi} onChange={(event) => setUseAi(event.target.checked)} className="mt-1 accent-primary" />
-          <span>仅在规则识别仍有缺失时使用 AI 兜底（会消耗 API 额度）</span>
-        </label>
         <p className="text-xs text-muted-foreground">
-          默认先按规则识别；仍有缺失时才调用 AI 补全。取消勾选则只使用规则，不消耗 AI 额度。
+          导入时会先按规则识别；仍有缺失时自动使用 AI 多轮补全，无需手动开启。
         </p>
         {duplicates.length > 0 && (
           <div role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
