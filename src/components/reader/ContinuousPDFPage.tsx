@@ -3,6 +3,14 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import { TextLayer, type PDFDocumentProxy } from "pdfjs-dist";
 
+const MAX_CANVAS_PIXELS = 16_000_000;
+
+function canvasPixelRatio(width: number, height: number): number {
+  const retinaRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const safeRatio = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, width * height));
+  return Math.max(1, Math.min(retinaRatio, safeRatio));
+}
+
 function isPdfLifecycleError(error: unknown, document: PDFDocumentProxy): boolean {
   if (document.loadingTask.destroyed) return true;
   if (!(error instanceof Error)) return false;
@@ -15,7 +23,8 @@ function isPdfLifecycleError(error: unknown, document: PDFDocumentProxy): boolea
 export function ContinuousPDFPage({
   document,
   pageNumber,
-  scale,
+  displayScale,
+  renderScale,
   scrollRoot,
   baseSize,
   renderVersion = 0,
@@ -25,7 +34,8 @@ export function ContinuousPDFPage({
 }: {
   document: PDFDocumentProxy;
   pageNumber: number;
-  scale: number;
+  displayScale: number;
+  renderScale: number;
   scrollRoot: RefObject<HTMLDivElement | null>;
   baseSize: { width: number; height: number };
   renderVersion?: number;
@@ -35,16 +45,18 @@ export function ContinuousPDFPage({
 }) {
   const layerRef = useRef<HTMLDivElement>(null);
   const [nearby, setNearby] = useState(false);
-  const [size, setSize] = useState(baseSize);
+  const [intrinsicSize, setIntrinsicSize] = useState(baseSize);
+  const [paintedScale, setPaintedScale] = useState(renderScale);
 
-  useEffect(() => setSize({ width: baseSize.width, height: baseSize.height }), [baseSize.width, baseSize.height]);
+  useEffect(() => setIntrinsicSize({ width: baseSize.width, height: baseSize.height }), [baseSize.width, baseSize.height]);
 
   useEffect(() => {
     const layer = layerRef.current;
     if (!layer || !scrollRoot.current) return;
     const observer = new IntersectionObserver(
       ([entry]) => setNearby(entry.isIntersecting),
-      { root: scrollRoot.current, rootMargin: "1000px 0px" },
+      // 只提前准备相邻区域，避免对照模式同时渲染两侧过多页面。
+      { root: scrollRoot.current, rootMargin: "600px 0px" },
     );
     observer.observe(layer);
     return () => observer.disconnect();
@@ -64,11 +76,11 @@ export function ContinuousPDFPage({
         if (cancelled || document.loadingTask.destroyed) return;
         const pdfPage = await document.getPage(pageNumber);
         if (cancelled || document.loadingTask.destroyed) return;
-        const viewport = pdfPage.getViewport({ scale });
-        setSize({ width: viewport.width, height: viewport.height });
-        layer.replaceChildren();
-        layer.style.setProperty("--scale-factor", String(viewport.scale));
-        const ratio = window.devicePixelRatio || 1;
+        const baseViewport = pdfPage.getViewport({ scale: 1 });
+        const viewport = pdfPage.getViewport({ scale: renderScale });
+        // Match Retina displays in both single and split view. Only unusually
+        // large pages are reduced to keep a single canvas within a safe size.
+        const ratio = canvasPixelRatio(viewport.width, viewport.height);
         const canvas = window.document.createElement("canvas");
         canvas.width = Math.floor(viewport.width * ratio);
         canvas.height = Math.floor(viewport.height * ratio);
@@ -81,7 +93,6 @@ export function ContinuousPDFPage({
         context.fillStyle = "white";
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.restore();
-        layer.appendChild(canvas);
         renderTask = pdfPage.render({
           canvasContext: context,
           viewport,
@@ -92,10 +103,17 @@ export function ContinuousPDFPage({
         if (cancelled) return;
         const textContainer = window.document.createElement("div");
         textContainer.className = "pdf-text-layer";
-        layer.appendChild(textContainer);
         textLayer = new TextLayer({ textContentSource: pdfPage.streamTextContent(), container: textContainer, viewport });
         await textLayer.render();
-        if (!cancelled) onRendered?.(layer, textContainer, pageNumber);
+        if (!cancelled) {
+          // Keep the previous bitmap visible while the crisp replacement is
+          // rendered off-DOM. This prevents blank flashes after a zoom gesture.
+          layer.style.setProperty("--scale-factor", String(viewport.scale));
+          layer.replaceChildren(canvas, textContainer);
+          setIntrinsicSize({ width: baseViewport.width, height: baseViewport.height });
+          setPaintedScale(renderScale);
+          onRendered?.(layer, textContainer, pageNumber);
+        }
       } catch (error) {
         if (!cancelled && !isPdfLifecycleError(error, document)) {
           console.error("渲染 PDF 页面失败", error);
@@ -107,10 +125,16 @@ export function ContinuousPDFPage({
       renderTask?.cancel();
       textLayer?.cancel();
     };
-  }, [document, pageNumber, scale, nearby, renderVersion, onRendered]);
+  }, [document, pageNumber, renderScale, nearby, renderVersion, onRendered]);
 
-  return <div data-pdf-page={pageNumber} className="relative mx-auto shrink-0 overflow-hidden bg-white shadow" style={{ width: size.width, height: size.height }}>
-    <div ref={layerRef} {...layerProps} className={`relative h-full w-full ${layerProps?.className ?? ""}`} />
+  const previewRatio = displayScale / Math.max(0.01, paintedScale);
+  return <div data-pdf-page={pageNumber} className="relative mx-auto shrink-0 overflow-hidden bg-white shadow" style={{ width: intrinsicSize.width * displayScale, height: intrinsicSize.height * displayScale }}>
+    <div
+      ref={layerRef}
+      {...layerProps}
+      className={`relative ${layerProps?.className ?? ""}`}
+      style={{ ...layerProps?.style, width: intrinsicSize.width * paintedScale, height: intrinsicSize.height * paintedScale, transform: `scale(${previewRatio})`, transformOrigin: "top left", willChange: previewRatio === 1 ? undefined : "transform" }}
+    />
     {children}
   </div>;
 }

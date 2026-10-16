@@ -9,7 +9,7 @@ import {
   type PDFDocumentProxy,
 } from "pdfjs-dist";
 import { Button } from "@/components/ui/button";
-import { Check, ChevronDown, Columns2, FileText, Highlighter, Languages, LoaderCircle, Square } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Columns2, FileText, Highlighter, Languages, LoaderCircle, Square } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +31,7 @@ import { SelectionMenu } from "./SelectionMenu";
 import { HighlightList } from "./HighlightList";
 import { TranslatedPDFPane } from "./TranslatedPDFPane";
 import { ContinuousPDFPage } from "./ContinuousPDFPage";
+import { MissingPdfState } from "./MissingPdfState";
 import { setPaperCoverAction } from "@/features/papers/set-paper-cover-action";
 import { cancelTranslatePdfAction, getTranslatePdfStatusAction, startTranslatePdfAction, type TranslationMode, type TranslationStatus } from "@/features/papers/translate-pdf-action";
 import { selectedTranslationMode, validTranslationVariants } from "@/features/papers/translation-cache";
@@ -56,6 +57,7 @@ type CoverRect = { x: number; y: number; width: number; height: number };
 type PdfSurface = "source" | "translated";
 type PdfViewMode = "source" | "translated" | "split";
 type Matrix = [number, number, number, number, number, number];
+type ImagePreview = { src: string; page: number; surface: PdfSurface; width: number; height: number; region: CoverRect; regionIndex: number };
 
 function multiplyMatrix(left: Matrix, right: Matrix): Matrix {
   const [a, b, c, d, e, f] = left;
@@ -103,6 +105,14 @@ function translationStageLabel(stage?: string): string {
 
 function translationModeLabel(mode?: TranslationMode | null): string {
   return mode === "hunyuan" ? "混元 API" : "本地 Qwen";
+}
+
+function scheduleIdle(task: () => void): void {
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(task, { timeout: 1200 });
+  } else {
+    window.setTimeout(task, 0);
+  }
 }
 
 function synchronizedPosition(source: HTMLDivElement, target: HTMLDivElement): { top: number; left: number; page: number | null } {
@@ -212,7 +222,11 @@ export function PDFViewer({
   const [hoverCoverSurface, setHoverCoverSurface] = useState<PdfSurface>("source");
   const [coverSaving, setCoverSaving] = useState(false);
   const [coverMessage, setCoverMessage] = useState<string | null>(null);
+  const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null);
+  const [imagePreviewLoading, setImagePreviewLoading] = useState(false);
+  const [, setImageRegionsRevision] = useState(0);
   const [scale, setScale] = useState(1.5);
+  const [renderScale, setRenderScale] = useState(1.5);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [translatedDoc, setTranslatedDoc] = useState<PDFDocumentProxy | null>(null);
   const [pageSize, setPageSize] = useState({ width: 918, height: 1188 });
@@ -239,19 +253,26 @@ export function PDFViewer({
   const pageLayerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const userZoomedRef = useRef(false);
+  const scaleRef = useRef(scale);
+  const pendingZoomScaleRef = useRef<number | null>(null);
+  const zoomFrameRef = useRef<number | null>(null);
+  const zoomAnchorRef = useRef<{ root: HTMLDivElement; x: number; y: number; pointerX: number; pointerY: number } | null>(null);
+  const scrollFrameRef = useRef<Record<PdfSurface, number | null>>({ source: null, translated: null });
   const translatedScrollRef = useRef<HTMLDivElement>(null);
   const syncedScrollRef = useRef({ source: { top: -1, left: -1 }, translated: { top: -1, left: -1 } });
   const pendingHighlightRef = useRef<Highlight | null>(null);
   const coverStartRef = useRef<{ x: number; y: number } | null>(null);
   const coverAdjustRef = useRef<{ handle: "move" | "nw" | "ne" | "sw" | "se"; rect: CoverRect; startX: number; startY: number; pageWidth: number; pageHeight: number; capture: HTMLDivElement } | null>(null);
   const imageRegionsRef = useRef(new Map<string, CoverRect[]>());
-  const imageRegionsPendingRef = useRef(new Set<string>());
+  const imageRegionsPendingRef = useRef(new Map<string, Promise<void>>());
+  const imagePreviewRequestRef = useRef(0);
   const coverModeRef = useRef(coverMode);
   const pdfDocRef = useRef(pdfDoc);
   const translatedDocRef = useRef(translatedDoc);
   coverModeRef.current = coverMode;
   pdfDocRef.current = pdfDoc;
   translatedDocRef.current = translatedDoc;
+  scaleRef.current = scale;
   const focusText = sourceFocus?.text;
   const focusPosition = sourceFocus?.position;
 
@@ -276,11 +297,19 @@ export function PDFViewer({
   const ensureImageRegions = useCallback(async (pageNumber: number, surface: PdfSurface) => {
     const document = surface === "source" ? pdfDocRef.current : translatedDocRef.current;
     const key = `${surface}:${pageNumber}`;
-    if (!document || imageRegionsRef.current.has(key) || imageRegionsPendingRef.current.has(key)) return;
-    imageRegionsPendingRef.current.add(key);
-    try { imageRegionsRef.current.set(key, await imageRegions(document, pageNumber)); }
-    catch { imageRegionsRef.current.set(key, []); }
-    finally { imageRegionsPendingRef.current.delete(key); }
+    if (!document || imageRegionsRef.current.has(key)) return;
+    const pending = imageRegionsPendingRef.current.get(key);
+    if (pending) return pending;
+    const task = (async () => {
+      try {
+        imageRegionsRef.current.set(key, await imageRegions(document, pageNumber));
+        setImageRegionsRevision((current) => current + 1);
+      }
+      catch { imageRegionsRef.current.set(key, []); }
+      finally { imageRegionsPendingRef.current.delete(key); }
+    })();
+    imageRegionsPendingRef.current.set(key, task);
+    return task;
   }, []);
 
   useEffect(() => {
@@ -318,6 +347,18 @@ export function PDFViewer({
     });
     return () => { cancelled = true; };
   }, [detailMode, paper.id, paper.pdf_source, paper.ai_values.__translated_pdf_validation, translatedPdfUrl]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setRenderScale(scale), 180);
+    return () => window.clearTimeout(timer);
+  }, [scale]);
+
+  useEffect(() => () => {
+    if (zoomFrameRef.current !== null) cancelAnimationFrame(zoomFrameRef.current);
+    for (const frame of Object.values(scrollFrameRef.current)) {
+      if (frame !== null) cancelAnimationFrame(frame);
+    }
+  }, []);
 
   useEffect(() => {
     if (!pdfDoc || !scrollRef.current) return;
@@ -417,7 +458,7 @@ export function PDFViewer({
 
   const onPageRendered = useCallback((container: HTMLDivElement, textContainer: HTMLDivElement, pageNumber: number) => {
     renderHighlightOverlays(container, highlights, pageNumber);
-    if (coverModeRef.current) void ensureImageRegions(pageNumber, "source");
+    scheduleIdle(() => void ensureImageRegions(pageNumber, "source"));
     if ((focusText || focusPosition) && pageNumber === initialPage) {
       const position = focusPosition?.page === pageNumber && focusPosition.rects.length
         ? focusPosition : focusText ? findQuotePosition(textContainer, container, focusText, pageNumber) : null;
@@ -439,7 +480,7 @@ export function PDFViewer({
 
   const onTranslatedPageRendered = useCallback((container: HTMLDivElement, _textContainer: HTMLDivElement, pageNumber: number) => {
     renderHighlightOverlays(container, highlights, pageNumber);
-    if (coverModeRef.current) void ensureImageRegions(pageNumber, "translated");
+    scheduleIdle(() => void ensureImageRegions(pageNumber, "translated"));
     const position = focusPosition ?? locatedFocusPosition;
     if (position?.page === pageNumber && pageNumber === initialPage) renderPositionOverlay(container, position, "rgba(250, 204, 21, 0.55)");
   }, [highlights, focusPosition, locatedFocusPosition, initialPage, ensureImageRegions]);
@@ -462,13 +503,13 @@ export function PDFViewer({
     setPage(nextPage);
   }
 
-  function handlePdfScroll(origin: "source" | "translated") {
+  function processPdfScroll(origin: PdfSurface) {
     const source = origin === "source" ? scrollRef.current : translatedScrollRef.current;
     const target = origin === "source" ? translatedScrollRef.current : scrollRef.current;
     if (!source) return;
     const expected = syncedScrollRef.current[origin];
     if (Math.abs(source.scrollTop - expected.top) < 1 && Math.abs(source.scrollLeft - expected.left) < 1) return;
-    if (target) {
+    if (target && pdfViewMode === "split") {
       const next = synchronizedPosition(source, target);
       syncedScrollRef.current[origin === "source" ? "translated" : "source"] = next;
       target.scrollTop = next.top;
@@ -478,6 +519,14 @@ export function PDFViewer({
     const visiblePage = Array.from(source.querySelectorAll<HTMLElement>("[data-pdf-page]")).find((element) => element.getBoundingClientRect().bottom > midpoint);
     const current = Number(visiblePage?.dataset.pdfPage);
     if (current && current !== page) setPage(current);
+  }
+
+  function handlePdfScroll(origin: PdfSurface) {
+    if (scrollFrameRef.current[origin] !== null) return;
+    scrollFrameRef.current[origin] = requestAnimationFrame(() => {
+      scrollFrameRef.current[origin] = null;
+      processPdfScroll(origin);
+    });
   }
 
   const handlePdfZoomWheel = useCallback((event: WheelEvent) => {
@@ -494,18 +543,22 @@ export function PDFViewer({
     const anchorX = (root.scrollLeft + pointerX) / Math.max(1, root.scrollWidth);
     const anchorY = (root.scrollTop + pointerY) / Math.max(1, root.scrollHeight);
     const sensitivity = event.deltaMode === 1 ? 0.04 : 0.002;
-
-    setScale((current) => {
-      const next = Math.max(0.1, Math.min(3, current * Math.exp(-event.deltaY * sensitivity)));
-      return Math.round(next * 1000) / 1000;
+    const current = pendingZoomScaleRef.current ?? scaleRef.current;
+    pendingZoomScaleRef.current = Math.round(Math.max(0.1, Math.min(3, current * Math.exp(-event.deltaY * sensitivity))) * 1000) / 1000;
+    zoomAnchorRef.current = { root, x: anchorX, y: anchorY, pointerX, pointerY };
+    if (zoomFrameRef.current !== null) return;
+    zoomFrameRef.current = requestAnimationFrame(() => {
+      zoomFrameRef.current = null;
+      const next = pendingZoomScaleRef.current;
+      pendingZoomScaleRef.current = null;
+      if (next !== null) setScale(next);
+      requestAnimationFrame(() => {
+        const anchor = zoomAnchorRef.current;
+        if (!anchor) return;
+        anchor.root.scrollLeft = anchor.x * anchor.root.scrollWidth - anchor.pointerX;
+        anchor.root.scrollTop = anchor.y * anchor.root.scrollHeight - anchor.pointerY;
+      });
     });
-
-    // ContinuousPDFPage updates its measured page size in an effect, so wait
-    // two frames before restoring the document point below the gesture.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      root.scrollLeft = anchorX * root.scrollWidth - pointerX;
-      root.scrollTop = anchorY * root.scrollHeight - pointerY;
-    }));
   }, []);
 
   useEffect(() => {
@@ -673,6 +726,134 @@ export function PDFViewer({
   function coverPoint(event: React.PointerEvent<HTMLDivElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     return { x: clamp01((event.clientX - rect.left) / rect.width), y: clamp01((event.clientY - rect.top) / rect.height) };
+  }
+
+  async function renderImagePreview(region: CoverRect, regionIndex: number, pageNumber: number, surface: PdfSurface, request: number): Promise<void> {
+    const pdfDocument = surface === "source" ? pdfDocRef.current : translatedDocRef.current;
+    if (!pdfDocument) return;
+    try {
+      const pdfPage = await pdfDocument.getPage(pageNumber);
+      const baseViewport = pdfPage.getViewport({ scale: 1 });
+      const highScale = Math.min(4, 3200 / Math.max(baseViewport.width, baseViewport.height));
+      const viewport = pdfPage.getViewport({ scale: highScale });
+      const pageCanvas = window.document.createElement("canvas");
+      pageCanvas.width = Math.max(1, Math.round(viewport.width));
+      pageCanvas.height = Math.max(1, Math.round(viewport.height));
+      const pageContext = pageCanvas.getContext("2d");
+      if (!pageContext) return;
+      await pdfPage.render({ canvasContext: pageContext, viewport, background: "rgb(255, 255, 255)" }).promise;
+      if (imagePreviewRequestRef.current !== request) return;
+      const highX = Math.max(0, Math.round(region.x * pageCanvas.width));
+      const highY = Math.max(0, Math.round(region.y * pageCanvas.height));
+      const highWidth = Math.max(1, Math.min(pageCanvas.width - highX, Math.round(region.width * pageCanvas.width)));
+      const highHeight = Math.max(1, Math.min(pageCanvas.height - highY, Math.round(region.height * pageCanvas.height)));
+      const highRatio = Math.min(2400 / highWidth, 2400 / highHeight, 1);
+      const highOutput = window.document.createElement("canvas");
+      highOutput.width = Math.max(1, Math.round(highWidth * highRatio));
+      highOutput.height = Math.max(1, Math.round(highHeight * highRatio));
+      highOutput.getContext("2d")?.drawImage(pageCanvas, highX, highY, highWidth, highHeight, 0, 0, highOutput.width, highOutput.height);
+      setImagePreview({ src: highOutput.toDataURL("image/png"), page: pageNumber, surface, width: highOutput.width, height: highOutput.height, region, regionIndex });
+    } finally {
+      if (imagePreviewRequestRef.current === request) setImagePreviewLoading(false);
+    }
+  }
+
+  function openImagePreview(pageElement: HTMLElement, region: CoverRect, regionIndex: number, pageNumber: number, surface: PdfSurface) {
+    if (coverMode) return;
+    const request = ++imagePreviewRequestRef.current;
+    const canvas = pageElement.querySelector("canvas");
+    if (!canvas) return;
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+    const sourceX = Math.max(0, Math.round(region.x * canvas.width));
+    const sourceY = Math.max(0, Math.round(region.y * canvas.height));
+    const sourceWidth = Math.max(1, Math.min(canvas.width - sourceX, Math.round(region.width * canvas.width)));
+    const sourceHeight = Math.max(1, Math.min(canvas.height - sourceY, Math.round(region.height * canvas.height)));
+    const ratio = Math.min(2400 / sourceWidth, 2400 / sourceHeight, 1);
+    const output = window.document.createElement("canvas");
+    output.width = Math.max(1, Math.round(sourceWidth * ratio));
+    output.height = Math.max(1, Math.round(sourceHeight * ratio));
+    const context = output.getContext("2d");
+    if (!context) return;
+    context.fillStyle = "white";
+    context.fillRect(0, 0, output.width, output.height);
+    context.drawImage(canvas, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, output.width, output.height);
+    setImagePreview({ src: output.toDataURL("image/png"), page: pageNumber, surface, width: output.width, height: output.height, region, regionIndex });
+    setImagePreviewLoading(true);
+    void renderImagePreview(region, regionIndex, pageNumber, surface, request).catch(() => {
+      if (imagePreviewRequestRef.current === request) setImagePreviewLoading(false);
+    });
+  }
+
+  async function navigateImagePreview(direction: -1 | 1) {
+    const current = imagePreview;
+    if (!current || imagePreviewLoading) return;
+    const pdfDocument = current.surface === "source" ? pdfDocRef.current : translatedDocRef.current;
+    if (!pdfDocument) return;
+    setImagePreviewLoading(true);
+    let targetPage = current.page;
+    let targetIndex = current.regionIndex + direction;
+    let targetRegion: CoverRect | undefined;
+    while (targetPage >= 1 && targetPage <= pdfDocument.numPages) {
+      await ensureImageRegions(targetPage, current.surface);
+      const regions = imageRegionsRef.current.get(`${current.surface}:${targetPage}`) ?? [];
+      if (direction === 1) {
+        if (targetIndex < regions.length) targetRegion = regions[targetIndex];
+        else { targetPage += 1; targetIndex = 0; }
+      } else {
+        if (targetIndex >= 0 && targetIndex < regions.length) targetRegion = regions[targetIndex];
+        else {
+          targetPage -= 1;
+          if (targetPage >= 1) {
+            await ensureImageRegions(targetPage, current.surface);
+            targetIndex = (imageRegionsRef.current.get(`${current.surface}:${targetPage}`) ?? []).length - 1;
+          }
+        }
+      }
+      if (targetRegion) break;
+    }
+    if (!targetRegion) {
+      setImagePreviewLoading(false);
+      return;
+    }
+    const request = ++imagePreviewRequestRef.current;
+    await renderImagePreview(targetRegion, targetIndex, targetPage, current.surface, request).catch(() => {
+      if (imagePreviewRequestRef.current === request) setImagePreviewLoading(false);
+    });
+  }
+
+  function imageOverlays(pageNumber: number, surface: PdfSurface) {
+    if (coverMode) return null;
+    const regions = imageRegionsRef.current.get(`${surface}:${pageNumber}`) ?? [];
+    return regions.map((region, index) => (
+      <div
+        key={`${region.x}:${region.y}:${region.width}:${region.height}`}
+        role="button"
+        tabIndex={0}
+        aria-label={`打开第 ${pageNumber} 页插图大图`}
+        title="双击查看大图"
+        className="absolute cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        style={{
+          left: `${region.x * 100}%`,
+          top: `${region.y * 100}%`,
+          width: `${region.width * 100}%`,
+          height: `${region.height * 100}%`,
+          zIndex: 8 + regions.length - index,
+        }}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const pageElement = event.currentTarget.closest<HTMLElement>("[data-pdf-page]");
+          if (pageElement) openImagePreview(pageElement, region, index, pageNumber, surface);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          const pageElement = event.currentTarget.closest<HTMLElement>("[data-pdf-page]");
+          if (pageElement) openImagePreview(pageElement, region, index, pageNumber, surface);
+        }}
+      />
+    ));
   }
 
   function handleCoverPointerDown(event: React.PointerEvent<HTMLDivElement>, pageNumber: number, surface: PdfSurface) {
@@ -922,11 +1103,7 @@ export function PDFViewer({
   }, [initialHighlightId]);
 
   if (!paper.pdf_source) {
-    return (
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        该论文没有 PDF 来源
-      </div>
-    );
+    return <MissingPdfState paper={paper} />;
   }
 
   const activeTranslationMode = translationStatus?.mode ?? pendingTranslationModeRef.current;
@@ -998,7 +1175,7 @@ export function PDFViewer({
         {switchingMode && <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-background/35 backdrop-blur-[1px]">
           <div className="flex items-center gap-2 rounded-full border bg-background/95 px-4 py-2 text-sm text-muted-foreground shadow-sm"><LoaderCircle className="h-4 w-4 animate-spin text-primary" /><span>正在切换译文…</span></div>
         </div>}
-        <PaperNavigator document={pdfDoc} paperId={paper.id} title={paper.chinese_title || paper.title} page={page} savedFramework={paper.ai_values.__paper_framework_source === paper.pdf_source && paper.ai_values.__paper_framework_version === "2" && typeof paper.ai_values.__paper_framework === "string" ? paper.ai_values.__paper_framework : undefined} onNavigate={({ page: nextPage, top, title: headingTitle }) => {
+        <PaperNavigator document={pdfDoc} paperId={paper.id} title={paper.chinese_title || paper.title} page={page} savedFramework={paper.ai_values.__paper_framework_source === paper.pdf_source && paper.ai_values.__paper_framework_version === "3" && typeof paper.ai_values.__paper_framework === "string" ? paper.ai_values.__paper_framework : undefined} onNavigate={({ page: nextPage, top, title: headingTitle }) => {
           scrollToPage(nextPage);
           for (const root of [scrollRef.current, translatedScrollRef.current]) {
             const target = root?.querySelector<HTMLElement>(`[data-pdf-page="${nextPage}"]`);
@@ -1006,7 +1183,7 @@ export function PDFViewer({
           }
           flashNavigatorLocation([scrollRef.current, translatedScrollRef.current], nextPage, top, headingTitle);
         }} />
-        {pdfViewMode !== "translated" && <div ref={scrollRef} onScroll={() => handlePdfScroll("source")} className={`min-w-0 flex-1 overflow-auto overscroll-none bg-muted/20 ${pdfViewMode === "split" && translatedPdfUrl ? "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : ""}`}>
+        <div ref={scrollRef} aria-hidden={pdfViewMode === "translated" || undefined} onScroll={() => handlePdfScroll("source")} className={`min-w-0 flex-1 overflow-auto overscroll-none bg-muted/20 ${pdfViewMode === "translated" ? "hidden" : "block"} ${pdfViewMode === "split" && translatedPdfUrl ? "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : ""}`}>
           {loading ? (
             <p className="p-6 text-center text-sm text-muted-foreground">加载原文 PDF…</p>
           ) : error ? (
@@ -1019,9 +1196,10 @@ export function PDFViewer({
                   key={pageNumber}
                   document={pdfDoc}
                   pageNumber={pageNumber}
-                  scale={scale}
+                  displayScale={scale}
+                  renderScale={renderScale}
                   scrollRoot={scrollRef}
-                  baseSize={{ width: pageSize.width * scale, height: pageSize.height * scale }}
+                  baseSize={pageSize}
                   renderVersion={highlights.length}
                   onRendered={onPageRendered}
                   layerProps={{
@@ -1035,13 +1213,14 @@ export function PDFViewer({
                     className: coverMode ? "cursor-crosshair touch-none" : "",
                   }}
                 >
+                  {imageOverlays(pageNumber, "source")}
                   {coverOverlay(pageNumber, "source")}
                 </ContinuousPDFPage>;
               })}
             </div>
           ) : null}
-        </div>}
-        {translatedPdfUrl && <TranslatedPDFPane hidden={pdfViewMode === "source"} url={translationRevision ? `${translatedPdfUrl}${translatedPdfUrl.includes("?") ? "&" : "?"}revision=${translationRevision}` : translatedPdfUrl} scale={scale} scrollRef={translatedScrollRef} onScroll={() => handlePdfScroll("translated")} onReady={alignTranslatedScroll} onPageRendered={onTranslatedPageRendered} onDocument={handleTranslatedDocument} layerPropsForPage={pageNumber => ({
+        </div>
+        {translatedPdfUrl && <TranslatedPDFPane hidden={pdfViewMode === "source"} url={translationRevision ? `${translatedPdfUrl}${translatedPdfUrl.includes("?") ? "&" : "?"}revision=${translationRevision}` : translatedPdfUrl} displayScale={scale} renderScale={renderScale} scrollRef={translatedScrollRef} onScroll={() => handlePdfScroll("translated")} onReady={alignTranslatedScroll} onPageRendered={onTranslatedPageRendered} onDocument={handleTranslatedDocument} layerPropsForPage={pageNumber => ({
           onMouseUp: compact ? undefined : event => handleMouseUp(event, pageNumber),
           onPointerDown: event => handleCoverPointerDown(event, pageNumber, "translated"),
           onPointerMove: event => handleCoverPointerMove(event, pageNumber, "translated"),
@@ -1049,13 +1228,81 @@ export function PDFViewer({
           onPointerUp: handleCoverPointerUp,
           onPointerCancel: cancelCoverPointer,
           className: coverMode ? "cursor-crosshair touch-none" : "",
-        })} childrenForPage={pageNumber => coverOverlay(pageNumber, "translated")} />}
+        })} childrenForPage={pageNumber => <>{imageOverlays(pageNumber, "translated")}{coverOverlay(pageNumber, "translated")}</>} />}
         </div>
       </div>
 
       {coverMenu && <div className="fixed z-50 rounded-md border bg-background p-1 shadow-lg" style={{ left: Math.min(coverMenu.x, window.innerWidth - 170), top: Math.min(coverMenu.y, window.innerHeight - 50) }}>
         <Button size="sm" variant="ghost" onClick={() => { setCoverMode(true); setCoverRect(null); setCoverPage(null); setCoverMenu(null); setCoverMessage(null); }}>进入封面框选</Button>
       </div>}
+
+      <Dialog open={imagePreview !== null} onOpenChange={(open) => {
+        if (!open) {
+          imagePreviewRequestRef.current += 1;
+          setImagePreviewLoading(false);
+          setImagePreview(null);
+        }
+      }}>
+        <DialogContent
+          className="flex h-[92vh] max-w-[94vw] flex-col gap-3 overflow-hidden p-4"
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              void navigateImagePreview(-1);
+            } else if (event.key === "ArrowRight") {
+              event.preventDefault();
+              void navigateImagePreview(1);
+            }
+          }}
+        >
+          <DialogHeader className="shrink-0 pr-8">
+            <DialogTitle>论文插图 · 第 {imagePreview?.page ?? "–"} 页</DialogTitle>
+            <p className="text-xs text-muted-foreground">{imagePreview?.surface === "translated" ? "译文 PDF" : "原文 PDF"} · {imagePreview ? `本页第 ${imagePreview.regionIndex + 1} 张 · ${imagePreview.width} × ${imagePreview.height}` : ""}</p>
+          </DialogHeader>
+          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-md bg-muted/40 px-14 py-3">
+            {/* The preview is a runtime canvas crop, so next/image cannot optimize or size it ahead of time. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {imagePreview && <img
+              src={imagePreview.src}
+              alt={`论文第 ${imagePreview.page} 页插图大图`}
+              className="max-h-full max-w-full object-contain shadow-sm"
+              style={{ width: `min(100%, ${Math.max(imagePreview.width, 960)}px)` }}
+            />}
+            <Button
+              type="button"
+              size="icon"
+              variant="secondary"
+              aria-label="上一张插图"
+              title="上一张（←）"
+              className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full shadow-md"
+              disabled={imagePreviewLoading || !imagePreview || (imagePreview.page === 1 && imagePreview.regionIndex === 0)}
+              onClick={() => void navigateImagePreview(-1)}
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="secondary"
+              aria-label="下一张插图"
+              title="下一张（→）"
+              className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full shadow-md"
+              disabled={imagePreviewLoading || !imagePreview || (() => {
+                if (!imagePreview) return true;
+                const currentDocument = imagePreview.surface === "source" ? pdfDocRef.current : translatedDocRef.current;
+                const regions = imageRegionsRef.current.get(`${imagePreview.surface}:${imagePreview.page}`) ?? [];
+                return imagePreview.page === currentDocument?.numPages && imagePreview.regionIndex >= regions.length - 1;
+              })()}
+              onClick={() => void navigateImagePreview(1)}
+            >
+              <ChevronRight className="h-5 w-5" />
+            </Button>
+            {imagePreviewLoading && <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/50 backdrop-blur-[1px]">
+              <div className="flex items-center gap-2 rounded-full border bg-background px-4 py-2 text-sm text-muted-foreground shadow"><LoaderCircle className="h-4 w-4 animate-spin text-primary" />正在加载插图…</div>
+            </div>}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {!compact && (!detailMode || showHighlights) && <aside className="h-40 shrink-0 overflow-auto border-t p-4 xl:h-auto xl:w-72 xl:border-l xl:border-t-0">
         <h3 className="mb-3 font-semibold">Highlights</h3>

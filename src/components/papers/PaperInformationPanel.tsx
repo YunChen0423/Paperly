@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ExternalLink, PanelRightClose, Pencil, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import type { Project } from "@/types/project";
 import { ReadingStatusSelect } from "./ReadingStatus";
 import { PaperCoverEditor } from "./PaperCoverEditor";
 import { useCollapsePaperInformation } from "./PaperDetailLayout";
+import { completePaperMetadataAction, generateChineseTitleAction } from "@/features/papers/paper-actions";
 
 export function PaperInformationPanel({ paper, projects, warning, editingContent, aiContent, cardsContent, notesContent }: {
   paper: Paper;
@@ -21,7 +23,24 @@ export function PaperInformationPanel({ paper, projects, warning, editingContent
   notesContent: React.ReactNode;
 }) {
   const [editing, setEditing] = useState(false);
+  const router = useRouter();
+  const attemptedAutomaticCompletion = useRef(false);
   const collapseInformation = useCollapsePaperInformation();
+  const metadataIncomplete = !paper.chinese_title || !paper.publication_source ||
+    !/^\d{4}-\d{2}/.test(paper.published_at ?? "") || paper.paper_types.length === 0 ||
+    (paper.keywords.length === 0 && paper.ai_values.__keywords_checked !== "v3");
+
+  useEffect(() => {
+    if (!metadataIncomplete || attemptedAutomaticCompletion.current) return;
+    attemptedAutomaticCompletion.current = true;
+    const action = paper.pdf_source
+      ? completePaperMetadataAction(paper.id)
+      : !paper.chinese_title
+        ? generateChineseTitleAction(paper.id)
+        : Promise.resolve();
+    void action.then(() => router.refresh()).catch((error) => console.error("自动补全论文信息失败", error));
+  }, [metadataIncomplete, paper.chinese_title, paper.id, paper.pdf_source, router]);
+
   return <Tabs defaultValue="basic" className="min-w-0">
     <div className="mb-5 flex items-center gap-1 border-b">
     <TabsList className="flex h-auto min-w-0 flex-1 justify-start gap-2 overflow-x-auto rounded-none bg-transparent p-0">

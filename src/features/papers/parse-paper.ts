@@ -6,6 +6,8 @@ import {
 } from "@/lib/pdf/parser";
 import { fetchPaperFile } from "@/lib/storage/paper-files";
 import { conferenceFromText, normalizePublicationSource } from "@/lib/papers/publication-source";
+import { doiFromUrl, fetchDoiMetadata } from "@/lib/papers/doi-metadata";
+import { discoverPdfCandidates, paperTitleMatches } from "@/lib/papers/pdf-discovery";
 
 const IMPORT_SCAN_PAGES = 8;
 const AI_METADATA_MAX_ATTEMPTS = 4;
@@ -21,8 +23,54 @@ export type ParsedPaperFields = {
   paper_types: string[];
   raw_text: string;
   pdf_buffer: ArrayBuffer | null;
+  pdf_issue?: string;
+  pdf_discovery_label?: string;
+  original_url?: string;
   warning?: string;
 };
+
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+async function downloadPdfCandidate(url: string): Promise<ArrayBuffer> {
+  const response = await fetch(url, {
+    headers: {
+      Accept: "application/pdf,application/octet-stream;q=0.9,*/*;q=0.1",
+      "User-Agent": "Mozilla/5.0 (compatible; Paperly/0.1; +https://github.com)",
+    },
+    redirect: "follow",
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const declaredSize = Number(response.headers.get("content-length") ?? 0);
+  if (declaredSize > MAX_PDF_BYTES) throw new Error("PDF 超过 50 MB");
+  if (!response.body) throw new Error("PDF 响应为空");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > MAX_PDF_BYTES) {
+      await reader.cancel();
+      throw new Error("PDF 超过 50 MB");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const buffer = bytes.buffer;
+  const signature = new TextDecoder("ascii").decode(buffer.slice(0, 5));
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (signature !== "%PDF-" && !contentType.includes("application/pdf")) {
+    throw new Error("响应不是 PDF");
+  }
+  return buffer;
+}
 
 function websiteFromText(text: string): string | null {
   const match = text.match(/https?:\/\/(?:dx\.)?doi\.org\/(10\.\d{4,9}\/[^\s<>"']+)/i);
@@ -101,10 +149,38 @@ function paperTypesFromText(text: string): string[] {
   return types;
 }
 
+function keywordsFromText(text: string): string[] {
+  const lines = text.slice(0, 16_000).split("\n").map((line) => line.trim());
+  const heading = lines.findIndex((line) => /^(?:key\s*words?|index terms)\s*(?::|—|–|-)?\s*/i.test(line));
+  if (heading === -1) return [];
+
+  const inline = lines[heading].replace(/^(?:key\s*words?|index terms)\s*(?::|—|–|-)?\s*/i, "").trim();
+  const following = lines.slice(heading + 1).find((line) => line.length > 1) || "";
+  let raw = inline || following;
+  // 双栏论文常把一组关键词在视觉行末截断；只接续明显仍像关键词列表的一行。
+  if (inline && following && (
+    /[,;，；]/.test(following) ||
+    (/^[\p{L}\p{N}\s-]{2,60}$/u.test(following) && !/^(?:abstract|introduction|ccs concepts?)$/i.test(following))
+  )) {
+    raw = `${inline} ${following}`;
+  }
+  if (!raw || /^(?:abstract|introduction|ccs concepts?)$/i.test(raw)) return [];
+
+  return raw
+    .replace(/\s*(?:ACM Reference Format|DOI:|https?:\/\/|\d+(?:\.\d+)*\s+(?:INTRODUCTION|ABSTRACT|CCS CONCEPTS?)).*$/i, "")
+    .split(/\s*(?:[,;，；•·]|\s[|]\s)\s*/)
+    .map((keyword) => keyword.replace(/^[.\-–—]+|[.\-–—]+$/g, "").trim())
+    .filter((keyword, index, values) =>
+      keyword.length >= 2 && keyword.length <= 100 &&
+      values.findIndex((value) => value.toLocaleLowerCase() === keyword.toLocaleLowerCase()) === index
+    )
+    .slice(0, 12);
+}
+
 function fillPdfFields(fields: ParsedPaperFields, text: string, meta: PdfMetadata): void {
   fields.title = cleanPdfTitle(meta) || fields.title;
   fields.chinese_title ||= chineseTitleFromText(text);
-  fields.keywords = fields.keywords.length ? fields.keywords : meta.keywords ?? [];
+  fields.keywords = fields.keywords.length ? fields.keywords : meta.keywords?.length ? meta.keywords : keywordsFromText(text);
   fields.website_url ||= websiteFromText(text.slice(0, 5000));
   fields.publication_source ||= publicationFromText(text.slice(0, 6000));
   fields.published_at ||= publicationDateFromText(text) || knownProceedingsMonth(fields.publication_source);
@@ -172,6 +248,13 @@ function missingRequiredMetadata(fields: ParsedPaperFields): string[] {
   ].filter((value): value is string => Boolean(value));
 }
 
+function missingAiMetadata(fields: ParsedPaperFields): string[] {
+  return [
+    ...missingRequiredMetadata(fields),
+    fields.keywords.length === 0 && "关键词",
+  ].filter((value): value is string => Boolean(value));
+}
+
 function mergeAiMetadata(
   fallback: ParsedPaperFields,
   obj: Record<string, unknown>,
@@ -209,7 +292,8 @@ async function tryAiMetadata(
   let lastWarning: string | undefined;
   try {
     for (let attempt = 0; attempt < AI_METADATA_MAX_ATTEMPTS; attempt += 1) {
-      const missing = missingRequiredMetadata(result);
+      // 关键词可能确实未由作者提供，因此只强制检查一次，不把空关键词当作导入失败。
+      const missing = attempt === 0 ? missingAiMetadata(result) : missingRequiredMetadata(result);
       if (missing.length === 0) return { ...result, warning: undefined };
       const messages: ChatMessage[] = [
         { role: "system", content: AI_SYSTEM_PROMPT },
@@ -226,6 +310,7 @@ async function tryAiMetadata(
         continue;
       }
       result = mergeAiMetadata(result, obj);
+      if (missingRequiredMetadata(result).length === 0) return { ...result, warning: undefined };
     }
     const missing = missingRequiredMetadata(result);
     return {
@@ -239,7 +324,7 @@ async function tryAiMetadata(
 }
 
 function shouldUseAi(fields: ParsedPaperFields, useAi: boolean): boolean {
-  return useAi && Boolean(fields.title || fields.raw_text) && missingRequiredMetadata(fields).length > 0;
+  return useAi && Boolean(fields.title || fields.raw_text) && missingAiMetadata(fields).length > 0;
 }
 
 export async function completeParsedMetadataWithAi(fields: ParsedPaperFields): Promise<ParsedPaperFields> {
@@ -272,13 +357,19 @@ export async function parseFromUrl(
 
   // 1. 抓取 URL，判断是否为 PDF 直链
   let response: Response | null = null;
+  let pageFailure = "";
   try {
     response = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0" },
       redirect: "follow",
+      signal: AbortSignal.timeout(12_000),
     });
-  } catch {
+    if (!response.ok) pageFailure = `出版商页面返回 HTTP ${response.status}`;
+  } catch (error) {
     response = null;
+    pageFailure = error instanceof Error && error.name === "TimeoutError"
+      ? "出版商页面连接超时"
+      : "出版商页面拒绝或中断了服务器连接";
   }
 
   const contentType = (response?.headers.get("content-type") ?? "").toLowerCase();
@@ -338,7 +429,7 @@ export async function parseFromUrl(
   const keywords = keywordsRaw
     ? keywordsRaw.split(/[,;，；]/).map((k) => k.trim()).filter(Boolean)
     : [];
-  const description =
+  let description =
     getMetaContent(html, ["citation_abstract", "description", "og:description"]) ?? "";
 
   fallback.title = title;
@@ -346,26 +437,59 @@ export async function parseFromUrl(
   fallback.published_at = publishedAt;
   fallback.keywords = keywords;
 
-  // 4. 尝试下载论文 PDF 全文（arxiv 等通过 citation_pdf_url 提供）
+  // Publisher pages can return a JavaScript/Cookie challenge to server-side
+  // clients. A DOI is a stable metadata key, so use Crossref when the landing
+  // page did not provide enough bibliographic information.
+  const doi = doiFromUrl(url);
+  const metadata = doi ? await fetchDoiMetadata(doi) : null;
+  if (metadata && (!fallback.title || !fallback.publication_source || !fallback.published_at || !description)) {
+    fallback.title ||= metadata.title;
+    fallback.publication_source ||= normalizePublicationSource(metadata.publicationSource);
+    fallback.published_at ||= metadata.publishedAt;
+    if (!fallback.keywords.length) fallback.keywords = metadata.keywords;
+    description ||= metadata.abstract;
+  }
+
+  // 4. 先尝试页面给出的 PDF，再从开放索引和已知作者版本寻找替代全文。
   let pdfText = "";
   const pdfUrl = getMetaContent(html, ["citation_pdf_url"]);
-  if (pdfUrl) {
+  const candidates = await discoverPdfCandidates({
+    doi,
+    title: fallback.title,
+    initial: [
+      ...(pdfUrl ? [{ url: pdfUrl, landingUrl: url, label: "出版商页面提供的 PDF" }] : []),
+      ...(metadata?.pdfCandidates ?? []),
+    ],
+  });
+  const checkedCandidates = candidates.slice(0, 6);
+  const candidateResults = await Promise.all(checkedCandidates.map(async (candidate) => {
     try {
-      const pdfResponse = await fetch(pdfUrl, {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        redirect: "follow",
-      });
-      if (pdfResponse.ok) {
-        const buffer = await pdfResponse.arrayBuffer();
-        const { text, meta } = await parsePdfBuffer(buffer, IMPORT_SCAN_PAGES);
-        pdfText = text;
-        fallback.pdf_source = pdfUrl;
-        fallback.pdf_buffer = buffer;
-        fillPdfFields(fallback, text, meta);
-      }
+      const buffer = await downloadPdfCandidate(candidate.url);
+      const parsed = await parsePdfBuffer(buffer, IMPORT_SCAN_PAGES);
+      if (!parsed.text.trim() || !paperTitleMatches(fallback.title, cleanPdfTitle(parsed.meta), parsed.text)) return null;
+      return { candidate, buffer, ...parsed };
     } catch {
-      // 下载 PDF 失败时仅保留页面摘要
+      return null;
     }
+  }));
+  const readable = candidateResults.find((result) => result !== null);
+  if (readable) {
+    pdfText = readable.text;
+    fallback.pdf_source = readable.candidate.url;
+    fallback.pdf_buffer = readable.buffer;
+    fallback.pdf_discovery_label = readable.candidate.label;
+    if (readable.candidate.landingUrl && readable.candidate.landingUrl !== url) {
+      fallback.original_url = url;
+      fallback.website_url = readable.candidate.landingUrl;
+    }
+    fillPdfFields(fallback, readable.text, readable.meta);
+  }
+
+  if (!fallback.pdf_source) {
+    const prefix = pageFailure ? `${pageFailure}，` : "该页面没有提供可直接读取的 PDF，";
+    fallback.pdf_issue = checkedCandidates.length
+      ? `${prefix}并且找到的 ${checkedCandidates.length} 个候选全文均无法通过下载、PDF 格式或标题校验。可能需要登录或机构权限，也可能是站点阻止服务器访问。`
+      : `${prefix}开放全文索引中也没有找到可验证的作者版本或开放版本。可能需要登录或机构权限。`;
   }
 
   fallback.raw_text = pdfText || description;

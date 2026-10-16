@@ -16,12 +16,33 @@ import {
 import type { Paper, PaperInput } from "@/types/paper";
 import { startTranslatePdfAction } from "./translate-pdf-action";
 import { uploadPaperFile } from "@/lib/storage/paper-files";
+import { paperTitleMatches } from "@/lib/papers/pdf-discovery";
+import { validPaperId } from "./attach-pdf";
+import { completePaperMetadata } from "./complete-paper-metadata";
 
 type ImportResult = {
   id: string;
   warning?: string;
   duplicate?: { title: string; addedAt: string };
 };
+
+function pdfImportValues(parsed: Awaited<ReturnType<typeof parseFromUrl>>): Record<string, string> {
+  return {
+    ...(parsed.pdf_issue ? { __pdf_import_reason: parsed.pdf_issue } : {}),
+    ...(parsed.pdf_discovery_label ? { __pdf_source_label: parsed.pdf_discovery_label } : {}),
+    ...(parsed.original_url ? { __original_import_url: parsed.original_url } : {}),
+  };
+}
+
+function clearPdfState(values: Paper["ai_values"]): Paper["ai_values"] {
+  const result = { ...values };
+  for (const key of Object.keys(result)) {
+    if (key.startsWith("__pdf_") || key.startsWith("__translated_pdf_") || key.startsWith("__paper_framework")) {
+      delete result[key];
+    }
+  }
+  return result;
+}
 
 function missingMetadataWarning(parsed: Awaited<ReturnType<typeof parseFromPdf>>): string | undefined {
   const missing = [
@@ -83,6 +104,7 @@ export async function addPaperFromUrl(
     published_at: parsed.published_at,
     keywords: parsed.keywords,
     paper_types: parsed.paper_types,
+    ai_values: pdfImportValues(parsed),
   });
 
   if (paper.pdf_source) {
@@ -145,48 +167,91 @@ export async function addPaperFromPdf(
   return { id: paper.id, warning: missingMetadataWarning(parsed) };
 }
 
+export async function retryPaperPdfDiscoveryAction(
+  id: string,
+): Promise<{ found: boolean; message: string }> {
+  if (!validPaperId(id)) throw new Error("论文 ID 无效");
+  const paper = await paperService.getPaper(id);
+  if (!paper) throw new Error("论文不存在或无权访问");
+  if (paper.pdf_source) return { found: true, message: "这篇论文已经有可读 PDF。" };
+  if (!paper.website_url) return { found: false, message: "缺少论文网页或 DOI，无法自动寻找公开版本。" };
+
+  const parsed = await parseFromUrl(paper.website_url);
+  if (!parsed.pdf_buffer) {
+    const reason = parsed.pdf_issue ?? "仍未找到可直接读取且与论文标题匹配的 PDF。";
+    await paperService.updatePaper(id, {
+      ai_values: { ...clearPdfState(paper.ai_values), __pdf_import_reason: reason },
+    });
+    revalidatePath(`/papers/${id}`);
+    return { found: false, message: reason };
+  }
+
+  const source = await uploadPaperFile(id, "original", parsed.pdf_buffer, "application/pdf");
+  await paperService.updatePaper(id, {
+    pdf_source: source,
+    website_url: parsed.website_url ?? paper.website_url,
+    ai_values: {
+      ...clearPdfState(paper.ai_values),
+      ...(parsed.original_url ? { __original_import_url: parsed.original_url } : {}),
+      __pdf_source_label: parsed.pdf_discovery_label ?? "自动找到的公开版本",
+    },
+  });
+  try { await startTranslatePdfAction(id); } catch { /* 阅读页可再次启动。 */ }
+  revalidatePath("/library");
+  revalidatePath(`/papers/${id}`);
+  return { found: true, message: `已找到并附加${parsed.pdf_discovery_label ?? "公开 PDF"}。` };
+}
+
+export async function attachPdfFromUrlAction(
+  id: string,
+  formData: FormData,
+): Promise<{ source: string; message: string }> {
+  if (!validPaperId(id)) throw new Error("论文 ID 无效");
+  const value = formData.get("url");
+  if (typeof value !== "string" || !value.trim()) throw new Error("请输入新的论文网址或 PDF 直链");
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error("网址格式不正确");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("网址必须以 http:// 或 https:// 开头");
+
+  const paper = await paperService.getPaper(id);
+  if (!paper) throw new Error("论文不存在或无权访问");
+  const parsed = await parseFromUrl(url.toString());
+  if (!parsed.pdf_buffer) {
+    throw new Error(parsed.pdf_issue ?? "这个网址没有提供可直接读取的 PDF，请尝试 PDF 直链或其他作者版本。");
+  }
+  if (!paperTitleMatches(paper.title, parsed.title, parsed.raw_text)) {
+    throw new Error("这个网址中的 PDF 标题与当前论文不匹配，未进行替换。");
+  }
+
+  const source = await uploadPaperFile(id, "original", parsed.pdf_buffer, "application/pdf");
+  await paperService.updatePaper(id, {
+    pdf_source: source,
+    website_url: parsed.website_url ?? url.toString(),
+    ai_values: {
+      ...clearPdfState(paper.ai_values),
+      ...(paper.website_url ? { __previous_website_url: paper.website_url } : {}),
+      __pdf_source_label: parsed.pdf_discovery_label ?? "手动提供的新网址",
+    },
+  });
+  try { await startTranslatePdfAction(id); } catch { /* PDF 已成功附加；翻译可在阅读页重试。 */ }
+  revalidatePath("/library");
+  revalidatePath(`/papers/${id}`);
+  return { source, message: "新网址中的 PDF 已附加到当前论文。" };
+}
+
 export async function completePaperMetadataAction(
   id: string,
 ): Promise<{ paper: Paper; warning?: string; updated: boolean }> {
-  const paper = await paperService.getPaper(id);
-  if (!paper) throw new Error("论文不存在");
-  if (!paper.pdf_source) throw new Error("该论文没有 PDF 来源");
-
-  const parsedLocal = await parseFromPdf(paper.pdf_source, undefined, false, id);
-  const parsed = await completeParsedMetadataWithAi({
-    ...parsedLocal,
-    title: paper.title || parsedLocal.title,
-    chinese_title: paper.chinese_title || parsedLocal.chinese_title,
-    website_url: paper.website_url || parsedLocal.website_url,
-    publication_source: paper.publication_source || parsedLocal.publication_source,
-    published_at: paper.published_at || parsedLocal.published_at,
-    keywords: paper.keywords.length ? paper.keywords : parsedLocal.keywords,
-    paper_types: paper.paper_types.length ? paper.paper_types : parsedLocal.paper_types,
-  });
-  const patch: Partial<PaperInput> = {};
-  if ((!paper.title || paper.title === "(未命名论文)") && parsed.title) {
-    patch.title = parsed.title;
-  }
-  if (!paper.chinese_title && parsed.chinese_title) patch.chinese_title = parsed.chinese_title;
-  if (!paper.website_url && parsed.website_url) patch.website_url = parsed.website_url;
-  if (!paper.publication_source && parsed.publication_source) {
-    patch.publication_source = parsed.publication_source;
-  }
-  if (!paper.published_at && parsed.published_at) patch.published_at = parsed.published_at;
-  if (paper.keywords.length === 0 && parsed.keywords.length > 0) {
-    patch.keywords = parsed.keywords;
-  }
-  if (paper.paper_types.length === 0 && parsed.paper_types.length > 0) {
-    patch.paper_types = parsed.paper_types;
-  }
-
-  const updated = Object.keys(patch).length > 0;
-  const result = updated ? await paperService.updatePaper(id, patch) : paper;
+  const { paper, parsed, updated } = await completePaperMetadata(id);
   if (updated) {
     revalidatePath("/library");
     revalidatePath(`/papers/${id}`);
   }
-  return { paper: result, warning: missingMetadataWarning(parsed), updated };
+  return { paper, warning: missingMetadataWarning(parsed), updated };
 }
 
 export async function updatePaperAction(

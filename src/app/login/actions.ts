@@ -21,7 +21,18 @@ export async function signInWithPassword(form: FormData): Promise<void> {
   if (!password) redirect("/login?error=credentials");
   const client = await createUserClient();
   const { error } = await client.auth.signInWithPassword({ email, password });
-  if (error) redirect("/login?error=credentials");
+  if (error) {
+    console.warn("[Paperly auth] Password sign-in failed", {
+      code: error.code ?? "unknown",
+      status: error.status ?? "unknown",
+    });
+    const reason = error.code === "email_not_confirmed"
+      ? "unconfirmed"
+      : error.status === 0 || (error.status ?? 0) >= 500
+        ? "unavailable"
+        : "credentials";
+    redirect(`/login?error=${reason}`);
+  }
   redirect("/library");
 }
 

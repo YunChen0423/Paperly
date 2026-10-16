@@ -6,9 +6,10 @@ import { ContinuousPDFPage } from "./ContinuousPDFPage";
 
 GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
-export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, onPageRendered, onDocument, layerPropsForPage, childrenForPage, hidden = false }: {
+export function TranslatedPDFPane({ url, displayScale, renderScale, scrollRef, onScroll, onReady, onPageRendered, onDocument, layerPropsForPage, childrenForPage, hidden = false }: {
   url: string;
-  scale: number;
+  displayScale: number;
+  renderScale: number;
   scrollRef: RefObject<HTMLDivElement | null>;
   onScroll: () => void;
   onReady: () => void;
@@ -59,9 +60,10 @@ export function TranslatedPDFPane({ url, scale, scrollRef, onScroll, onReady, on
             key={index + 1}
             document={document}
             pageNumber={index + 1}
-            scale={scale}
+            displayScale={displayScale}
+            renderScale={renderScale}
             scrollRoot={scrollRef}
-            baseSize={{ width: pageSize.width * scale, height: pageSize.height * scale }}
+            baseSize={pageSize}
             onRendered={onPageRendered}
             layerProps={layerPropsForPage?.(index + 1)}
           >{childrenForPage?.(index + 1)}</ContinuousPDFPage>)}

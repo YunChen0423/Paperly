@@ -13,6 +13,16 @@ export async function proxy(request: NextRequest) {
       : NextResponse.next({ request });
   }
 
+  // An anonymous visit (including the login Server Action POST) has no session
+  // to refresh or authorize. Avoid a remote Supabase round trip before the
+  // password request itself; authenticated visits still take the full path.
+  const hasAuthSession = request.cookies.getAll().some(({ name }) =>
+    /^sb-.*-auth-token(?:\.\d+)?$/.test(name)
+  );
+  if (path === "/login" && !hasAuthSession) {
+    return NextResponse.next({ request });
+  }
+
   let response = NextResponse.next({ request });
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,

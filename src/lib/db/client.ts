@@ -85,10 +85,10 @@ const retryTransientJwtFetch: typeof fetch = async (input, init) => {
     try {
       response = await fetch(input, requestInit);
     } catch (error) {
-      if (attempt >= 2) {
-        const cached = staleResponse(cacheKey);
-        if (cached) return cached;
-      }
+      // 已访问过的页面优先立即使用短期缓存，避免一次网络抖动把每次点击
+      // 放大成多轮串联重试；未命中缓存的首次访问仍按下面的策略重试。
+      const cached = staleResponse(cacheKey);
+      if (cached) return cached;
       if (method !== "GET" || attempt >= 3 || init?.signal?.aborted) throw error;
       await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
       continue;
@@ -109,12 +109,10 @@ const retryTransientJwtFetch: typeof fetch = async (input, init) => {
     const body = await response.clone().text();
     const jwtFuture = response.status === 401 && /"code"\s*:\s*"PGRST303"/.test(body) && body.includes("JWT issued at future");
     if (!jwtFuture && response.status !== 502 && response.status !== 503 && response.status !== 504) return response;
-    if (attempt >= 2) {
-      const cached = staleResponse(cacheKey);
-      if (cached) {
-        if (jwtFuture) describeJwtFailure(response, input);
-        return cached;
-      }
+    const cached = staleResponse(cacheKey);
+    if (cached) {
+      if (jwtFuture) describeJwtFailure(response, input);
+      return cached;
     }
     const lastAttempt = jwtFuture ? 6 : 3;
     if (attempt >= lastAttempt) {
