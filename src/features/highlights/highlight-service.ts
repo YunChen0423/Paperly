@@ -25,6 +25,16 @@ export async function listHighlights(paperId: string): Promise<Highlight[]> {
   return data ?? [];
 }
 
+export async function listAllHighlights(): Promise<Highlight[]> {
+  const client = await getServerClient();
+  const { data, error } = await client
+    .from(TABLES.highlights)
+    .select("*")
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+
 export async function listCardHighlightTexts(ids: string[]): Promise<Record<string, string>> {
   if (ids.length === 0) return {};
   const client = await getServerClient();

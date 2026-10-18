@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ExternalLink, PanelRightClose, Pencil, X } from "lucide-react";
+import Link from "next/link";
+import { ExternalLink, Network, PanelRightClose, Pencil, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -73,6 +74,7 @@ export function PaperInformationPanel({ paper, projects, warning, editingContent
           <p>添加于 {new Date(paper.created_at).toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai" })}</p>
         </div>
         <div className="flex items-center gap-2"><ReadingStatusSelect paperId={paper.id} status={paper.reading_status} />
+          <Button variant="outline" size="sm" asChild><Link href={`/network?paper=${paper.id}`}><Network className="h-4 w-4" />引用网络</Link></Button>
           {paper.website_url && <Button variant="outline" size="sm" asChild><a href={paper.website_url} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />官网</a></Button>}
         </div>
       </>}

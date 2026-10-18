@@ -8,9 +8,13 @@ export function TopBar({ detailTitle }: { detailTitle: string | null }) {
   const paperPage = pathname.startsWith("/papers/");
   const cardPage = pathname.startsWith("/cards/");
   const settingsPage = pathname.startsWith("/settings");
+  const searchPage = pathname.startsWith("/search");
+  const networkPage = pathname.startsWith("/network");
+  const rootLabel = settingsPage ? "Settings" : cardPage ? "Knowledge Cards" : searchPage ? "全文搜索" : networkPage ? "引用网络" : "Library";
+  const rootHref = settingsPage ? "/settings" : cardPage ? "/cards" : searchPage ? "/search" : networkPage ? "/network" : "/library";
   return (
     <header className="flex h-14 min-w-0 shrink-0 items-center border-b px-6">
-      <Link href={settingsPage ? "/settings" : cardPage ? "/cards" : "/library"} className="shrink-0 text-sm font-semibold hover:underline">{settingsPage ? "Settings" : cardPage ? "Knowledge Cards" : "Library"}</Link>
+      <Link href={rootHref} className="shrink-0 text-sm font-semibold hover:underline">{rootLabel}</Link>
       {(paperPage || cardPage) && detailTitle && <><span className="mx-2 text-muted-foreground">/</span><span className="min-w-0 truncate text-sm text-muted-foreground" title={detailTitle}>{detailTitle}</span></>}
     </header>
   );

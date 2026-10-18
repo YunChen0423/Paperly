@@ -1,10 +1,25 @@
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getServerClient } from "@/lib/db/client";
 import { authEnabled } from "@/lib/auth/server";
 
 export type PaperFileKind = "original" | "translation" | "translation-local" | "translation-hunyuan" | "translation-preview-local" | "translation-preview-hunyuan" | "cover" | "auto-cover";
+
+const PAPER_SEARCH_INDEX_VERSION = 1;
+
+export type StoredPaperSearchIndex = {
+  version: typeof PAPER_SEARCH_INDEX_VERSION;
+  paperId: string;
+  title: string;
+  indexedAt: string;
+  pages: { page: number; text: string }[];
+  references: {
+    raw: string;
+    doi: string | null;
+    title: string | null;
+  }[];
+};
 
 const r2Variables = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"] as const;
 let r2Client: S3Client | undefined;
@@ -32,6 +47,59 @@ export function paperFileUrl(paperId: string, kind: PaperFileKind): string {
 function objectKey(paperId: string, kind: PaperFileKind): string {
   const suffix = kind === "original" || kind.startsWith("translation") ? "pdf" : "webp";
   return `papers/${paperId}/${kind}.${suffix}`;
+}
+
+function searchIndexKey(paperId: string): string {
+  return `papers/${paperId}/search-index.json`;
+}
+
+export async function uploadPaperSearchIndex(index: StoredPaperSearchIndex): Promise<void> {
+  const config = r2Config();
+  if (!config) {
+    if (authEnabled()) throw new Error("多账号模式需要配置私有 R2 文件存储");
+    // 旧版单机模式没有私有对象存储；全文仍可通过元数据、高亮和卡片搜索。
+    return;
+  }
+  await client(config).send(new PutObjectCommand({
+    Bucket: config.bucket,
+    Key: searchIndexKey(index.paperId),
+    Body: Buffer.from(JSON.stringify(index)),
+    ContentType: "application/json; charset=utf-8",
+  }));
+}
+
+export async function readPaperSearchIndex(paperId: string): Promise<StoredPaperSearchIndex | null> {
+  const config = r2Config();
+  if (!config) return null;
+  try {
+    const result = await client(config).send(new GetObjectCommand({
+      Bucket: config.bucket,
+      Key: searchIndexKey(paperId),
+    }));
+    const raw = await result.Body?.transformToString();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredPaperSearchIndex;
+    return parsed.version === PAPER_SEARCH_INDEX_VERSION && parsed.paperId === paperId ? parsed : null;
+  } catch (error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    const name = error instanceof Error ? error.name : "";
+    if (status === 404 || name === "NoSuchKey" || name === "NotFound") return null;
+    throw error;
+  }
+}
+
+export async function hasPaperSearchIndex(paperId: string): Promise<boolean> {
+  const config = r2Config();
+  if (!config) return false;
+  try {
+    await client(config).send(new HeadObjectCommand({ Bucket: config.bucket, Key: searchIndexKey(paperId) }));
+    return true;
+  } catch (error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    const name = error instanceof Error ? error.name : "";
+    if (status === 404 || name === "NoSuchKey" || name === "NotFound") return false;
+    throw error;
+  }
 }
 
 export async function uploadPaperFile(paperId: string, kind: PaperFileKind, bytes: Buffer | ArrayBuffer, contentType: string): Promise<string> {

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { getServerClient } from "@/lib/db/client";
 import { TABLES } from "@/lib/db/schema";
 import * as paperService from "./paper-service";
@@ -19,6 +20,17 @@ import { uploadPaperFile } from "@/lib/storage/paper-files";
 import { paperTitleMatches } from "@/lib/papers/pdf-discovery";
 import { validPaperId } from "./attach-pdf";
 import { completePaperMetadata } from "./complete-paper-metadata";
+import { buildPaperSearchIndexFromBuffer } from "@/lib/papers/paper-search-index";
+
+function scheduleSearchIndex(paperId: string, title: string, buffer: ArrayBuffer): void {
+  after(async () => {
+    try {
+      await buildPaperSearchIndexFromBuffer(paperId, title, buffer);
+    } catch (error) {
+      console.error("论文全文索引建立失败", { paperId, error });
+    }
+  });
+}
 
 type ImportResult = {
   id: string;
@@ -107,6 +119,8 @@ export async function addPaperFromUrl(
     ai_values: pdfImportValues(parsed),
   });
 
+  if (parsed.pdf_buffer) scheduleSearchIndex(paper.id, paper.title, parsed.pdf_buffer);
+
   if (paper.pdf_source) {
     try { await startTranslatePdfAction(paper.id); } catch { /* 导入成功不应受后台翻译启动失败影响，详情页会重试。 */ }
   }
@@ -162,6 +176,8 @@ export async function addPaperFromPdf(
     paper_types: parsed.paper_types,
   });
 
+  scheduleSearchIndex(paper.id, paper.title, buffer);
+
   try { await startTranslatePdfAction(paper.id); } catch { /* 详情页可再次启动。 */ }
   revalidatePath("/library");
   return { id: paper.id, warning: missingMetadataWarning(parsed) };
@@ -196,6 +212,7 @@ export async function retryPaperPdfDiscoveryAction(
       __pdf_source_label: parsed.pdf_discovery_label ?? "自动找到的公开版本",
     },
   });
+  scheduleSearchIndex(id, paper.title, parsed.pdf_buffer);
   try { await startTranslatePdfAction(id); } catch { /* 阅读页可再次启动。 */ }
   revalidatePath("/library");
   revalidatePath(`/papers/${id}`);
@@ -237,6 +254,7 @@ export async function attachPdfFromUrlAction(
       __pdf_source_label: parsed.pdf_discovery_label ?? "手动提供的新网址",
     },
   });
+  scheduleSearchIndex(id, paper.title, parsed.pdf_buffer);
   try { await startTranslatePdfAction(id); } catch { /* PDF 已成功附加；翻译可在阅读页重试。 */ }
   revalidatePath("/library");
   revalidatePath(`/papers/${id}`);

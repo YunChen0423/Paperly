@@ -10,12 +10,16 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   LogOut,
+  Search,
+  Network,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { signOutAction } from "@/app/login/actions";
 
 const mainItems = [
   { href: "/library", label: "Library", icon: Library },
+  { href: "/search", label: "全文搜索", icon: Search },
+  { href: "/network", label: "引用网络", icon: Network },
   { href: "/cards", label: "Knowledge Cards", icon: StickyNote },
   { href: "/projects", label: "Projects", icon: Folder },
 ];
