@@ -25,20 +25,23 @@ const COMPANION_CONFIRM_TIMEOUT_MS = 3000;
 export function FloatingReadingDock() {
   const [active, setActive] = useState<boolean | null>(null);
   const [launching, setLaunching] = useState(false);
-  const [checkingInstallation, setCheckingInstallation] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [launchNotice, setLaunchNotice] = useState<string | null>(null);
   const busy = useRef(false);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const launcherAnchor = useRef<{ x: number; y: number } | null>(null);
-  const launchTimer = useRef<number | null>(null);
+  const launchController = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
+    let checking = false;
     const check = async () => {
+      if (checking) return;
+      checking = true;
       try {
-        const response = await fetch("/api/companion/status", { signal: controller.signal, cache: "no-store" });
+        const response = await fetch("/api/companion/status", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]), cache: "no-store" });
         const payload = response.ok ? await response.json() as { active: boolean } : null;
         if (!payload) {
           if (!controller.signal.aborted) setActive((current) => current ?? false);
@@ -49,11 +52,14 @@ export function FloatingReadingDock() {
           setCompanionActive(payload.active);
           if (payload.active) {
             setError(null);
+            setLaunchNotice(null);
             setSetupOpen(false);
           }
         }
       } catch {
         if (!controller.signal.aborted) setActive((current) => current ?? false);
+      } finally {
+        checking = false;
       }
     };
     void check();
@@ -66,13 +72,13 @@ export function FloatingReadingDock() {
     };
   }, []);
 
-  const openNativeReader = useCallback(async () => {
+  const openNativeReader = useCallback(async (signal: AbortSignal) => {
     const session = loadReadingSession();
     let target: ReadingTarget | null = session
       ? { paperId: session.paperId, page: session.page, pageOffset: session.pageOffset }
       : null;
     if (!target) {
-      const response = await fetch("/api/reading-suggestions");
+      const response = await fetch("/api/reading-suggestions", { signal });
       if (response.ok) {
         const payload = await response.json() as { suggestions: ReadingSuggestion[] };
         const suggestion = payload.suggestions[0];
@@ -86,9 +92,10 @@ export function FloatingReadingDock() {
     readerUrl.searchParams.set("offset", target.pageOffset.toFixed(3));
     const sessionRequest = new URL("/api/companion/session", window.location.origin);
     sessionRequest.searchParams.set("returnTo", `${readerUrl.pathname}${readerUrl.search}`);
-    const response = await fetch(sessionRequest);
+    const response = await fetch(sessionRequest, { signal });
     if (!response.ok) throw new Error(response.status === 401 ? "请先登录，再打开桌面浮窗。" : "暂时无法打开桌面浮窗，请重试。");
     const payload = await response.json() as { url: string };
+    signal.throwIfAborted();
     const bounds = launcherRef.current?.getBoundingClientRect();
     const browserTopInset = Math.max(0, window.outerHeight - window.innerHeight);
     const anchor = launcherAnchor.current ?? (bounds ? {
@@ -102,12 +109,12 @@ export function FloatingReadingDock() {
     sendCompanionCommand("open", publicBootstrap.toString(), anchor);
   }, []);
 
-  const waitForCompanion = useCallback(async (timeoutMs: number) => {
-    const deadline = Date.now() + timeoutMs;
+  const waitForCompanion = useCallback(async (deadline: number, signal: AbortSignal) => {
     while (Date.now() < deadline) {
-      await new Promise((resolve) => window.setTimeout(resolve, 500));
+      await new Promise((resolve) => window.setTimeout(resolve, Math.min(500, Math.max(0, deadline - Date.now()))));
+      if (signal.aborted || Date.now() >= deadline) return false;
       try {
-        const response = await fetch("/api/companion/status", { cache: "no-store", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+        const response = await fetch("/api/companion/status", { cache: "no-store", signal });
         if (response.ok && ((await response.json()) as { active: boolean }).active) {
           setActive(true);
           setCompanionActive(true);
@@ -126,41 +133,43 @@ export function FloatingReadingDock() {
     busy.current = true;
     setLaunching(true);
     setError(null);
+    setLaunchNotice(null);
+    setSetupOpen(false);
+    const controller = new AbortController();
+    launchController.current = controller;
+    const deadline = Date.now() + COMPANION_CONFIRM_TIMEOUT_MS;
+    const timer = window.setTimeout(() => {
+      controller.abort();
+      setLaunching(false);
+    }, COMPANION_CONFIRM_TIMEOUT_MS);
     try {
-      await openNativeReader();
-      const confirmed = await waitForCompanion(COMPANION_CONFIRM_TIMEOUT_MS);
+      await openNativeReader(controller.signal);
+      const confirmed = await waitForCompanion(deadline, controller.signal);
       if (!confirmed) {
-        setError("暂未确认桌面连接。如果浮窗已经打开，可以关闭此提示继续阅读；尚未安装时请下载安装。");
-        setSetupOpen(true);
+        setLaunchNotice("暂未确认连接；若浮窗已打开可直接阅读。");
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "暂时无法打开桌面浮窗，请重试。");
-      if (showSetupOnFailure) {
-        setSetupOpen(true);
+      if (controller.signal.aborted) {
+        setLaunchNotice("连接较慢，请重试；尚未安装可查看安装说明。");
+      } else {
+        setError(reason instanceof Error ? reason.message : "暂时无法打开桌面浮窗，请重试。");
+        if (showSetupOnFailure) setSetupOpen(true);
       }
     } finally {
+      window.clearTimeout(timer);
+      if (launchController.current === controller) launchController.current = null;
       busy.current = false;
       setLaunching(false);
-      setCheckingInstallation(false);
     }
   }, [openNativeReader, waitForCompanion]);
 
   const startLaunch = useCallback((showSetupOnFailure: boolean) => {
     setError(null);
-    setSetupOpen(true);
-    setCheckingInstallation(true);
-    if (launchTimer.current !== null) window.clearTimeout(launchTimer.current);
-    // Let Paperly's own progress dialog paint before macOS handles the custom
-    // scheme. An uninstalled protocol handler can still show a system dialog,
-    // but it no longer appears before any Paperly feedback.
-    launchTimer.current = window.setTimeout(() => {
-      launchTimer.current = null;
-      void launch(showSetupOnFailure);
-    }, 180);
+    void launch(showSetupOnFailure);
   }, [launch]);
 
   useEffect(() => () => {
-    if (launchTimer.current !== null) window.clearTimeout(launchTimer.current);
+    launchController.current?.abort();
   }, []);
 
   useEffect(() => {
@@ -168,7 +177,6 @@ export function FloatingReadingDock() {
       setError(null);
       if (companionWasInstalled()) startLaunch(true);
       else {
-        setCheckingInstallation(false);
         setSetupOpen(true);
       }
     };
@@ -184,25 +192,9 @@ export function FloatingReadingDock() {
       setSetupOpen(open);
       if (!open) {
         setError(null);
-        setCheckingInstallation(false);
-        if (launchTimer.current !== null) {
-          window.clearTimeout(launchTimer.current);
-          launchTimer.current = null;
-        }
       }
     }}>
       <DialogContent className="max-w-[440px] gap-0 overflow-hidden p-0">
-        {checkingInstallation ? <div className="flex min-h-56 flex-col items-center justify-center px-8 py-10 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-violet-100 text-violet-700">
-            <LoaderCircle className="h-6 w-6 animate-spin" />
-          </div>
-          <DialogHeader className="mt-5">
-            <DialogTitle>正在打开 Paperly Desktop Reader</DialogTitle>
-            <DialogDescription className="pt-1">
-              正在检测已安装的桌面工具…
-            </DialogDescription>
-          </DialogHeader>
-        </div> : <>
         <div className="border-b bg-gradient-to-br from-violet-50 to-white px-6 pb-5 pt-6">
           <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-violet-600 text-white shadow-sm">
             <BookOpen className="h-5 w-5" strokeWidth={2} />
@@ -261,7 +253,6 @@ export function FloatingReadingDock() {
             {error && <p role="alert" className="mt-3 rounded-md bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-700">{error}</p>}
           </div>
         </div>
-        </>}
       </DialogContent>
     </Dialog>
     <Button
@@ -284,10 +275,13 @@ export function FloatingReadingDock() {
         setError(null);
         if (companionWasInstalled()) startLaunch(true);
         else {
-          setCheckingInstallation(false);
           setSetupOpen(true);
         }
       }}
     >{launching ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" strokeWidth={2} />}</Button>
+    {launchNotice && <div role="status" className="absolute bottom-14 right-0 w-64 rounded-lg border bg-background p-3 text-xs text-muted-foreground shadow-sm">
+      {launchNotice}
+      <button type="button" className="mt-2 block text-primary underline" onClick={() => { setLaunchNotice(null); setSetupOpen(true); }}>查看安装说明</button>
+    </div>}
   </div>;
 }

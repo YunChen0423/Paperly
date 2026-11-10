@@ -281,7 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   private var isBubble = false
   private var interactionGeneration = 0
   private var hasReaderContent = false
-  private var restoringLastReader = false
+  private var terminationPending = false
   private var lastExpandedSize = NSSize(width: 460, height: 640)
   private var magnificationAmount = 0.0
   private var magnificationInProgress = false
@@ -351,13 +351,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.addEventListener('unhandledrejection', e => log('unhandled-rejection', {message:String(e.reason)}));
         if (location.pathname.startsWith('/floating-reader')) {
           let previousStatus;
-          window.__paperlyCompanionOffline = () => navigator.sendBeacon('/api/companion/status?active=0');
-          const heartbeat = () => fetch('/api/companion/status', {method:'POST', credentials:'same-origin'}).then(response => {
+          let stopping = false;
+          let pending = Promise.resolve();
+          const heartbeat = () => {
+            if (stopping) return;
+            pending = pending.catch(() => {}).then(() => {
+              if (stopping) return;
+              return fetch('/api/companion/status', {method:'POST', credentials:'same-origin'}).then(response => {
             if (response.status !== previousStatus) log('companion-presence', {status:response.status});
             previousStatus = response.status;
-          }).catch(() => {});
+              });
+            }).catch(() => {});
+          };
           window.addEventListener('DOMContentLoaded', heartbeat, {once:true});
-          window.setInterval(heartbeat, 2000);
+          const timer = window.setInterval(heartbeat, 2000);
+          window.__paperlyCompanionOffline = async () => {
+            stopping = true;
+            window.clearInterval(timer);
+            await pending;
+            const response = await fetch('/api/companion/status?active=0', {method:'POST', credentials:'same-origin', keepalive:true});
+            log('companion-offline', {status:response.status});
+          };
         }
         log('document-start', {path:location.pathname});
       })();
@@ -468,12 +482,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     guard let url = launchURL() else {
-      resize(to: bubbleSize)
+      // A newly installed app must visibly open even before a website session
+      // has been supplied. The next protocol command replaces this welcome.
+      webView.loadHTMLString("""
+        <html><meta name="viewport" content="width=device-width, initial-scale=1"><body style="font:15px -apple-system;padding:28px;color:#334155;background:white;border-radius:20px">
+        <h2>Paperly Desktop Reader</h2><p>桌面阅读工具已打开。</p>
+        <p>请回到 Paperly 网页，点击书本图标继续阅读。</p>
+        <button onclick="window.webkit.messageHandlers.paperlyNative.postMessage({type:'minimize'})">收起为浮球</button>
+        </body></html>
+        """, baseURL: nil)
+      resize(to: lastExpandedSize)
+      panel.orderFrontRegardless()
       return
     }
     hasReaderContent = true
     webView.load(URLRequest(url: url))
-    resize(to: restoringLastReader ? bubbleSize : lastExpandedSize)
+    resize(to: lastExpandedSize)
+    panel.orderFrontRegardless()
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -520,9 +545,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     panel?.orderFrontRegardless()
   }
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard !terminationPending else { return .terminateLater }
+    guard let webView else { return .terminateNow }
+    terminationPending = true
+    // Keep the process alive while WebKit drains the last heartbeat and sends
+    // offline. Terminating immediately after evaluateJavaScript drops the request.
+    let finish: @MainActor @Sendable () -> Void = { [weak self] in
+      guard let self, self.terminationPending else { return }
+      self.terminationPending = false
+      NSApp.reply(toApplicationShouldTerminate: true)
+    }
+    Task { @MainActor in
+      _ = try? await webView.callAsyncJavaScript("await window.__paperlyCompanionOffline?.()", arguments: [:], in: nil, contentWorld: .page)
+      finish()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
+    return .terminateLater
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
     companionLog("application-will-terminate")
-    webView?.evaluateJavaScript("window.__paperlyCompanionOffline?.()")
     if let mouseMoveMonitor {
       NSEvent.removeMonitor(mouseMoveMonitor)
     }
@@ -744,7 +787,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     guard let raw = requested ?? stored,
           var components = URLComponents(string: raw),
           components.scheme == "http" || components.scheme == "https" else { return nil }
-    restoringLastReader = requested == nil && stored != nil
     var items = components.queryItems ?? []
     if !items.contains(where: { $0.name == "native" }) {
       items.append(URLQueryItem(name: "native", value: "1"))
