@@ -20,6 +20,7 @@ import {
 
 type ReadingSuggestion = { id: string; title: string; chineseTitle: string | null };
 type ReadingTarget = { paperId: string; page: number; pageOffset: number };
+const COMPANION_CONFIRM_TIMEOUT_MS = 3000;
 
 export function FloatingReadingDock() {
   const [active, setActive] = useState<boolean | null>(null);
@@ -106,7 +107,7 @@ export function FloatingReadingDock() {
     while (Date.now() < deadline) {
       await new Promise((resolve) => window.setTimeout(resolve, 500));
       try {
-        const response = await fetch("/api/companion/status", { cache: "no-store", signal: AbortSignal.timeout(Math.min(2000, Math.max(1, deadline - Date.now()))) });
+        const response = await fetch("/api/companion/status", { cache: "no-store", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
         if (response.ok && ((await response.json()) as { active: boolean }).active) {
           setActive(true);
           setCompanionActive(true);
@@ -127,7 +128,7 @@ export function FloatingReadingDock() {
     setError(null);
     try {
       await openNativeReader();
-      const confirmed = await waitForCompanion(8000);
+      const confirmed = await waitForCompanion(COMPANION_CONFIRM_TIMEOUT_MS);
       if (!confirmed) {
         setError("暂未确认桌面连接。如果浮窗已经打开，可以关闭此提示继续阅读；尚未安装时请下载安装。");
         setSetupOpen(true);

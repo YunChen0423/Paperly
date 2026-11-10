@@ -100,7 +100,7 @@ never a claim that the app is uninstalled.
 Desktop session links and redirects use Render's `RENDER_EXTERNAL_URL` (supplied
 by Render), falling back to `NEXT_PUBLIC_SITE_URL`. In production this must be
 the public HTTPS origin, never localhost or Render's internal listening address.
-The browser waits up to eight seconds for acknowledgement, keeps a previously
+The browser waits up to three seconds for acknowledgement, keeps a previously
 confirmed installation on a timeout, and dismisses setup on a late heartbeat.
 
 The beta download is committed at
