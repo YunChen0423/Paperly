@@ -91,6 +91,18 @@ tasks without running them early.
 
 ## Desktop reader
 
+Before deploying the shared desktop connection check, run
+`supabase/migrations/0005_companion_presence.sql` in the Supabase SQL editor.
+The presence table is service-role-only; browser and desktop requests must
+authenticate through the API. Missing schema returns HTTP 503 (unknown state),
+never a claim that the app is uninstalled.
+
+Desktop session links and redirects use Render's `RENDER_EXTERNAL_URL` (supplied
+by Render), falling back to `NEXT_PUBLIC_SITE_URL`. In production this must be
+the public HTTPS origin, never localhost or Render's internal listening address.
+The browser waits up to eight seconds for acknowledgement, keeps a previously
+confirmed installation on a timeout, and dismisses setup on a late heartbeat.
+
 The beta download is committed at
 `public/downloads/Paperly-Companion-macOS.zip`, so Docker deployments serve it
 at `/downloads/Paperly-Companion-macOS.zip`. Rebuild it on macOS after native

@@ -135,6 +135,7 @@ type TableOf<Row> = {
 export type Database = {
   public: {
     Tables: {
+      companion_presence: TableOf<{ user_id: string; last_seen_at: string }>;
       app_members: TableOf<AppMemberRow>;
       ai_daily_usage: TableOf<AiDailyUsageRow>;
       papers: TableOf<PaperRow>;
