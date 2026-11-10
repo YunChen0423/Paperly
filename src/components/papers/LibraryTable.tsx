@@ -330,14 +330,14 @@ export function LibraryTable({
                     />
                   </TableCell>
                   <TableCell className="font-medium">
-                    <span className="block select-text whitespace-normal break-words text-foreground" title={paper.title}>
+                    <span className="block select-text whitespace-normal break-words text-foreground" data-tooltip={paper.title}>
                       {paper.title || "(未命名论文)"}
                     </span>
                   </TableCell>
                   <TableCell className="text-muted-foreground">
-                    <span className="block select-text whitespace-normal break-words" title={paper.chinese_title ?? undefined}>{paper.chinese_title ?? "—"}</span>
+                    <span className="block select-text whitespace-normal break-words" data-tooltip={paper.chinese_title ?? undefined}>{paper.chinese_title ?? "—"}</span>
                   </TableCell>
-                  <TableCell className="truncate" title={paper.publication_source ?? undefined}>{paper.publication_source ?? "—"}</TableCell>
+                  <TableCell className="truncate" data-tooltip={paper.publication_source ?? undefined}>{paper.publication_source ?? "—"}</TableCell>
                   <TableCell>
                     <div className="flex flex-nowrap gap-1 overflow-hidden">
                       {paper.paper_types.map((type) => (
@@ -351,7 +351,7 @@ export function LibraryTable({
                   <TableCell>
                     <div className="flex flex-nowrap gap-1 overflow-hidden">
                       {paper.keywords.slice(0, 3).map((keyword) => (
-                        <Badge key={keyword} variant="outline" className="max-w-[150px] truncate" title={keyword}>
+                        <Badge key={keyword} variant="outline" className="max-w-[150px] truncate" data-tooltip={keyword}>
                           {keyword}
                         </Badge>
                       ))}
@@ -368,7 +368,7 @@ export function LibraryTable({
                     </div>
                   </TableCell>
                   <TableCell className="text-right text-muted-foreground">
-                    <Link href={`/papers/${paper.id}`} aria-label={`查看${paper.title}详情`} title={`查看${paper.title}详情`}>
+                    <Link href={`/papers/${paper.id}`} aria-label={`查看${paper.title}详情`} data-tooltip={`查看${paper.title}详情`}>
                       <ChevronRight className="ml-auto h-4 w-4" />
                     </Link>
                   </TableCell>

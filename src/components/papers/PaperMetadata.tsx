@@ -203,7 +203,7 @@ export function PaperMetadata({
         .map((field) => (
           <div key={field.key} onBlurCapture={(event) => { if (editingField === field.key && !event.currentTarget.contains(event.relatedTarget)) void saveField(field.key); }} className="group grid grid-cols-[88px_minmax(0,1fr)] items-start gap-2 py-1.5">
             <Label className="pt-1 text-xs text-muted-foreground">{field.label}</Label>
-            <div className="flex min-w-0 items-start gap-1"><div className="min-w-0 flex-1">{renderField(field)}</div><button type="button" onClick={() => editingField === field.key ? void saveField(field.key) : setEditingField(field.key)} aria-label={`编辑${field.label}`} title="编辑" className={cn("shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:opacity-100", editingField === field.key ? "opacity-100" : "opacity-0 group-hover:opacity-100")}><Pencil className="h-3.5 w-3.5" /></button></div>
+            <div className="flex min-w-0 items-start gap-1"><div className="min-w-0 flex-1">{renderField(field)}</div><button type="button" onClick={() => editingField === field.key ? void saveField(field.key) : setEditingField(field.key)} aria-label={`编辑${field.label}`} data-tooltip="编辑" className={cn("shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:opacity-100", editingField === field.key ? "opacity-100" : "opacity-0 group-hover:opacity-100")}><Pencil className="h-3.5 w-3.5" /></button></div>
           </div>
         ))}
 
@@ -230,7 +230,7 @@ export function PaperMetadata({
             <Badge variant="outline">暂无 Project</Badge>
           )}
           </div>}
-          <button type="button" onClick={() => editingField === "project_ids" ? void saveField("project_ids") : setEditingField("project_ids")} aria-label="编辑 Project" title="编辑" className={cn("rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:opacity-100", editingField === "project_ids" ? "opacity-100" : "opacity-0 group-hover:opacity-100")}><Pencil className="h-3.5 w-3.5" /></button>
+          <button type="button" onClick={() => editingField === "project_ids" ? void saveField("project_ids") : setEditingField("project_ids")} aria-label="编辑 Project" data-tooltip="编辑" className={cn("rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:opacity-100", editingField === "project_ids" ? "opacity-100" : "opacity-0 group-hover:opacity-100")}><Pencil className="h-3.5 w-3.5" /></button>
         </div>
       </div>
 

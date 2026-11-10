@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ExternalLink, Trash2 } from "lucide-react";
+import { ActionError } from "@/components/ui/action-error";
 import { Button } from "@/components/ui/button";
 import {
   deletePaperAction,
@@ -13,19 +14,25 @@ import { ReadingStatusSelect } from "./ReadingStatus";
 export function PaperHeader({ paper }: { paper: Paper }) {
   const router = useRouter();
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  async function handleDelete() {
-    const confirmed = window.confirm(
-      "确定删除这篇论文？相关 Highlight 会被删除，Knowledge Card 保留但失去来源链接。",
-    );
-    if (!confirmed) return;
+  async function handleDelete(requireConfirmation = true) {
+    if (requireConfirmation) {
+      const confirmed = window.confirm(
+        "确定删除这篇论文？相关 Highlight 会被删除，Knowledge Card 保留但失去来源链接。",
+      );
+      if (!confirmed) return;
+    }
 
+    setDeleteError(null);
     setDeleting(true);
     try {
       await deletePaperAction(paper.id);
       router.push("/library");
     } catch (error) {
       console.error("删除论文失败", error);
+      setDeleteError("论文没有删除，相关数据保持不变。请检查网络连接后重试。");
+    } finally {
       setDeleting(false);
     }
   }
@@ -61,13 +68,18 @@ export function PaperHeader({ paper }: { paper: Paper }) {
         <Button
           variant="ghost"
           size="sm"
-          onClick={handleDelete}
+          onClick={() => void handleDelete()}
           disabled={deleting}
         >
           <Trash2 />
           {deleting ? "删除中…" : "删除"}
         </Button>
       </div>
+      {deleteError ? (
+        <div className="w-full">
+          <ActionError message={deleteError} retrying={deleting} onRetry={() => void handleDelete(false)} />
+        </div>
+      ) : null}
     </div>
   );
 }

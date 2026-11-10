@@ -1,6 +1,7 @@
 import type { ReadingStatus } from "@/types/paper";
 import type { FieldDefinitionType } from "@/types/ai-field";
 import type { HighlightPosition } from "@/types/highlight";
+import type { DiscoveryCadenceDays, DiscoveryTaskStatus } from "@/types/paper-discovery";
 
 export const TABLES = {
   appMembers: "app_members",
@@ -11,6 +12,7 @@ export const TABLES = {
   fieldDefinitions: "field_definitions",
   paperProjects: "paper_projects",
   knowledgeCardProjects: "knowledge_card_projects",
+  paperDiscoveryTasks: "paper_discovery_tasks",
 } as const;
 
 export type PaperRow = {
@@ -103,6 +105,26 @@ export type AiDailyUsageRow = {
   call_count: number;
 };
 
+export type PaperDiscoveryTaskRow = {
+  id: string;
+  owner_id: string | null;
+  name: string;
+  search_prompt: string;
+  classification_criteria: string;
+  project_id: string;
+  cadence_days: DiscoveryCadenceDays;
+  paper_limit: number;
+  enabled: boolean;
+  last_status: DiscoveryTaskStatus;
+  last_error: string | null;
+  last_run_at: string | null;
+  next_run_at: string;
+  last_considered_count: number;
+  last_added_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
 type TableOf<Row> = {
   Row: Row;
   Insert: Partial<Row>;
@@ -122,10 +144,12 @@ export type Database = {
       field_definitions: TableOf<FieldDefinitionRow>;
       paper_projects: TableOf<PaperProjectRow>;
       knowledge_card_projects: TableOf<KnowledgeCardProjectRow>;
+      paper_discovery_tasks: TableOf<PaperDiscoveryTaskRow>;
     };
     Views: Record<string, never>;
     Functions: {
       consume_ai_quota: { Args: Record<string, never>; Returns: boolean };
+      consume_ai_quota_for_user: { Args: { target_user: string }; Returns: boolean };
     };
   };
 };

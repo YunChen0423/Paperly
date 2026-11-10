@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/db/schema";
 import { authEnabled, createUserClient, requireAuthConfiguration } from "@/lib/auth/server";
+import { cookies } from "next/headers";
+import { COMPANION_SESSION_COOKIE, verifyCompanionToken } from "@/lib/auth/companion-session";
 
 let cachedClient: SupabaseClient<Database> | null = null;
 let lastJwtDiagnosticAt = 0;
@@ -126,7 +128,15 @@ const retryTransientJwtFetch: typeof fetch = async (input, init) => {
 /** Request-scoped user client when Auth is enabled. Legacy admin access is local-dev only. */
 export async function getServerClient(): Promise<SupabaseClient<Database>> {
   requireAuthConfiguration();
-  if (authEnabled()) return createUserClient(retryTransientJwtFetch);
+  if (authEnabled()) {
+    const cookieStore = await cookies();
+    const companionSession = await verifyCompanionToken(
+      cookieStore.get(COMPANION_SESSION_COOKIE)?.value,
+      "session",
+    );
+    if (companionSession) return getAdminClient();
+    return createUserClient(retryTransientJwtFetch);
+  }
   return getAdminClient();
 }
 

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Pencil, RefreshCw, Sparkles } from "lucide-react";
+import { ActionError } from "@/components/ui/action-error";
 import { Button } from "@/components/ui/button";
 import { RichTextEditor } from "@/components/ui/RichTextEditor";
 import {
@@ -12,6 +13,7 @@ import type { FieldDefinition } from "@/types/ai-field";
 import { AIRecordMarkdown } from "./AIRecordMarkdown";
 import { AI_NOTE_LIMIT, limitAiNote } from "@/lib/ai/ai-note-format";
 import { richTextPlainText } from "@/lib/rich-text";
+import { beginAiActivity } from "@/lib/ai-activity";
 
 function valueToText(value: string | string[] | undefined): string {
   if (value === undefined) return "";
@@ -32,14 +34,19 @@ export function AIFieldItem({
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
 
   async function regenerate() {
+    setRunError(null);
     setRunning(true);
+    const endActivity = beginAiActivity(`生成「${field.name}」`);
     try {
       await runFieldAction(paperId, field.id);
     } catch (error) {
       console.error("字段生成失败", error);
+      setRunError(`「${field.name}」没有生成，请检查网络连接后重试。`);
     } finally {
+      endActivity();
       setRunning(false);
     }
   }
@@ -53,7 +60,8 @@ export function AIFieldItem({
       await editFieldValueAction(paperId, field.id, limitAiNote(nextDraft));
       setEditing(false);
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "自动保存失败，请重试");
+      console.error("保存字段内容失败", error);
+      setSaveError(`「${field.name}」没有保存。你的输入仍然保留，请重试。`);
     } finally {
       setSaving(false);
     }
@@ -77,7 +85,7 @@ export function AIFieldItem({
             onClick={regenerate}
             disabled={running}
             aria-label={isEmpty ? `生成 ${field.name}（1 次 AI 调用）` : `重新生成 ${field.name}（1 次 AI 调用）`}
-            title={isEmpty ? `生成 ${field.name}（1 次 AI 调用）` : `重新生成 ${field.name}（1 次 AI 调用）`}
+            data-tooltip={isEmpty ? `生成 ${field.name}（1 次 AI 调用）` : `重新生成 ${field.name}（1 次 AI 调用）`}
           >
             {isEmpty ? <Sparkles className={running ? "animate-pulse" : ""} /> : <RefreshCw className={running ? "animate-spin" : ""} />}
           </Button>
@@ -91,7 +99,7 @@ export function AIFieldItem({
                 setEditing(true);
               }}
               aria-label={`编辑 ${field.name}`}
-              title="编辑"
+              data-tooltip="编辑"
             >
               <Pencil />
             </Button>
@@ -99,12 +107,13 @@ export function AIFieldItem({
           </div>
         </div>
         {!editing && <div className="mt-1">{isEmpty ? <span className="text-sm text-muted-foreground">尚未生成</span> : <AIRecordMarkdown text={Array.isArray(displayed) ? displayed.map((item) => `- ${item}`).join("\n") : displayed} />}</div>}
+        <ActionError message={runError} retrying={running} onRetry={() => void regenerate()} />
 
         {editing && <div className="pt-1.5">
           <div className="space-y-2">
-            <RichTextEditor value={draft} onChange={setDraft} onBlur={next => void save(next)} maxCharacters={AI_NOTE_LIMIT} placeholder={`编辑${field.name}`} />
+            <RichTextEditor value={draft} onChange={(next) => { setDraft(next); setSaveError(null); }} onBlur={next => void save(next)} maxCharacters={AI_NOTE_LIMIT} placeholder={`编辑${field.name}`} />
             {saving && <span role="status" className="text-xs text-muted-foreground">保存中…</span>}
-            {saveError && <p role="alert" className="text-xs text-destructive">{saveError}</p>}
+            <ActionError message={saveError} retrying={saving} onRetry={() => void save()} />
           </div>
         </div>}
       </div>

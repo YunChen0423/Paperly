@@ -36,17 +36,18 @@ export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {
   asChild?: boolean;
+  "data-tooltip"?: string;
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, ...props }, ref) => {
+  ({ className, variant, size, asChild = false, title, ...props }, ref) => {
     const Comp = asChild ? Slot : "button";
     return (
       <Comp
         className={cn(buttonVariants({ variant, size, className }))}
         ref={ref}
         {...props}
-        title={props.title ?? (size === "icon" && typeof props["aria-label"] === "string" ? props["aria-label"] : undefined)}
+        data-tooltip={props["data-tooltip"] ?? title ?? (size === "icon" && typeof props["aria-label"] === "string" ? props["aria-label"] : undefined)}
       />
     );
   },

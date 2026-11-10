@@ -7,10 +7,11 @@ export type GenerateOptions = {
   temperature?: number;
   maxTokens?: number;
   thinking?: "disabled" | "enabled";
+  quotaUserId?: string;
 };
 
 import { authEnabled } from "@/lib/auth/server";
-import { getServerClient } from "@/lib/db/client";
+import { getAdminClient, getServerClient } from "@/lib/db/client";
 
 function safeModelText(value: string): string {
   // PDF text layers occasionally contain lone UTF-16 surrogates or control
@@ -26,10 +27,12 @@ function safeModelText(value: string): string {
  * OpenAI 兼容的统一文本生成入口。所有 AI 调用都应经由本函数，
  * 避免 UI / 业务层直接接触模型 API 与 Secret。
  */
-export async function consumeAiQuota(): Promise<void> {
+export async function consumeAiQuota(quotaUserId?: string): Promise<void> {
   if (!authEnabled()) return;
-  const client = await getServerClient();
-  const { error } = await client.rpc("consume_ai_quota", {});
+  const client = quotaUserId ? getAdminClient() : await getServerClient();
+  const { error } = quotaUserId
+    ? await client.rpc("consume_ai_quota_for_user", { target_user: quotaUserId })
+    : await client.rpc("consume_ai_quota", {});
   if (error) throw new Error("今日 AI 使用额度已用完，或账号没有使用权限");
 }
 
@@ -53,7 +56,7 @@ export async function generateText(
     ? "deepseek-v4-flash"
     : configuredModel || "gpt-4o-mini";
 
-  await consumeAiQuota();
+  await consumeAiQuota(options.quotaUserId);
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",

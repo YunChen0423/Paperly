@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ActionError } from "@/components/ui/action-error";
 import {
   Dialog,
   DialogContent,
@@ -46,6 +47,7 @@ export function FieldDefinitionEditor({
   const [type, setType] = useState<FieldDefinitionType>("short_text");
   const [enabled, setEnabled] = useState(true);
   const [pending, setPending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -53,11 +55,13 @@ export function FieldDefinitionEditor({
       setPrompt(field?.prompt ?? "");
       setType(field?.type ?? "short_text");
       setEnabled(field?.enabled ?? true);
+      setErrorMessage(null);
     }
   }, [open, field]);
 
   async function save() {
     if (!name.trim() || !prompt.trim()) return;
+    setErrorMessage(null);
     setPending(true);
     try {
       const input = { name: name.trim(), prompt: prompt.trim(), type, enabled };
@@ -69,6 +73,7 @@ export function FieldDefinitionEditor({
       onOpenChange(false);
     } catch (error) {
       console.error("保存字段失败", error);
+      setErrorMessage("字段没有保存。你的输入仍然保留，请检查网络连接后重试。");
     } finally {
       setPending(false);
     }
@@ -82,6 +87,7 @@ export function FieldDefinitionEditor({
         </DialogHeader>
 
         <div className="space-y-4">
+          <ActionError message={errorMessage} retrying={pending} onRetry={() => void save()} />
           <div className="grid gap-1.5">
             <Label>名称</Label>
             <Input value={name} onChange={(event) => setName(event.target.value)} />
@@ -119,7 +125,7 @@ export function FieldDefinitionEditor({
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={pending} onClick={() => onOpenChange(false)}>
             取消
           </Button>
           <Button onClick={save} disabled={pending || !name.trim() || !prompt.trim()}>

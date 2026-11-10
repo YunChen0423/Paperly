@@ -14,6 +14,14 @@ const nextConfig: NextConfig = {
   // pdfjs-dist 在服务端需要动态加载 pdf.worker.mjs，走 webpack 打包会丢失该文件，
   // 故将其作为外部包，让 Node 直接加载原始模块。
   serverExternalPackages: ["pdfjs-dist"],
+  async rewrites() {
+    return [
+      {
+        source: "/.well-known/apple-app-site-association",
+        destination: "/api/apple-app-site-association",
+      },
+    ];
+  },
 };
 
 export default nextConfig;

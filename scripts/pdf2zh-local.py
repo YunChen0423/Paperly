@@ -223,7 +223,7 @@ if os.environ.get("PAPERLY_TRANSLATION_MODE") in {"local", "hunyuan"}:
     pdf2zh_cli.YadtConfig = local_yadt_config
 
 
-if os.environ.get("PAPERLY_TRANSLATION_MODE") == "local" and os.environ.get("PAPERLY_TRANSLATION_PARTIAL_DIR"):
+if os.environ.get("PAPERLY_TRANSLATION_MODE") == "hunyuan" and os.environ.get("PAPERLY_TRANSLATION_PARTIAL_DIR"):
     # BabelDOC already emits a complete one-page PDF after every split part,
     # but normally hides those files until the final merge. Build a cumulative
     # preview after each page so Paperly can publish it while translation runs.

@@ -7,9 +7,10 @@
     "dev": "next dev --webpack",
     "prebuild": "node scripts/sync-pdf-worker.mjs && node scripts/ensure-pdf-translator.mjs",
     "build": "next build --webpack",
+    "companion:build": "bash desktop/PaperlyCompanion/build-app.sh",
+    "companion:package": "bash desktop/PaperlyCompanion/package-download.sh",
+    "companion:dev": "npm run companion:build && open '.build/Paperly Companion.app'",
     "start": "next start",
-    "translator:serve": "OLLAMA_MODELS=$PWD/.local-ollama/models $PWD/.local-ollama/Ollama.app/Contents/Resources/ollama serve",
-    "translator:models": "OLLAMA_MODELS=$PWD/.local-ollama/models $PWD/.local-ollama/Ollama.app/Contents/Resources/ollama list",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },

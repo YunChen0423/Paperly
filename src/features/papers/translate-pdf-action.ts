@@ -1,7 +1,6 @@
 "use server";
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -18,57 +17,18 @@ import { consumeAiQuota } from "@/lib/ai/client";
 const MAX_PDF_BYTES = 50_000_000;
 export type { TranslationMode } from "./translation-cache";
 
-function translationConfig(mode: TranslationMode) {
-  const local = mode === "local";
-  const model = local
-    ? process.env.PDF_TRANSLATION_LOCAL_MODEL || "qwen3:8b"
-    : process.env.HUNYUAN_MODEL || "hy-mt2-pro";
-  const baseUrl = (local
-    ? process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434"
-    : process.env.HUNYUAN_BASE_URL || "https://tokenhub.tencentmaas.com/v1"
-  ).replace(/\/$/, "");
-  const apiKey = local
-    ? "ollama"
-    : process.env.HUNYUAN_API_KEY;
-  if (!local && !apiKey && !process.env.PDF_TRANSLATION_WORKER_URL) {
+function translationConfig() {
+  const model = process.env.HUNYUAN_MODEL || "hy-mt2-pro";
+  const baseUrl = (process.env.HUNYUAN_BASE_URL || "https://tokenhub.tencentmaas.com/v1").replace(/\/$/, "");
+  const apiKey = process.env.HUNYUAN_API_KEY;
+  if (!apiKey && !process.env.PDF_TRANSLATION_WORKER_URL) {
     throw new Error("尚未配置混元翻译，请填写 HUNYUAN_API_KEY 或 PDF_TRANSLATION_WORKER_URL。");
   }
-  const engine = local ? "ollama" : "hunyuan";
-  const endpoint = !local && process.env.PDF_TRANSLATION_WORKER_URL
+  const endpoint = process.env.PDF_TRANSLATION_WORKER_URL
     ? process.env.PDF_TRANSLATION_WORKER_URL
     : baseUrl;
-  const fingerprint = `${engine}-academic-v1-${createHash("sha256").update(`${endpoint}|${model}`).digest("hex").slice(0, 12)}`;
+  const fingerprint = `hunyuan-academic-v1-${createHash("sha256").update(`${endpoint}|${model}`).digest("hex").slice(0, 12)}`;
   return { model, baseUrl, apiKey, fingerprint };
-}
-
-async function ensureLocalTranslator(): Promise<void> {
-  const baseUrl = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/$/, "");
-  const ready = async () => {
-    try {
-      const response = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(1500) });
-      return response.ok;
-    } catch { return false; }
-  };
-  if (await ready()) return;
-
-  const root = process.cwd();
-  const bundled = join(root, ".local-ollama", "Ollama.app", "Contents", "Resources", "ollama");
-  const executable = existsSync(bundled) ? bundled : "ollama";
-  const server = spawn(executable, ["serve"], {
-    cwd: root,
-    detached: true,
-    env: { ...process.env, OLLAMA_HOST: baseUrl, OLLAMA_MODELS: join(root, ".local-ollama", "models") },
-    stdio: "ignore",
-  });
-  // Missing local binaries surface as the actionable timeout error below
-  // instead of becoming an unhandled child-process error.
-  server.on("error", () => {});
-  server.unref();
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    if (await ready()) return;
-  }
-  throw new Error("本地 Qwen 服务未启动。请运行 npm run translator:serve 后重试。");
 }
 
 async function assertChineseTranslation(bytes: Buffer): Promise<void> {
@@ -93,7 +53,7 @@ export type TranslationStatus = {
   previewPages: number;
 };
 
-type PendingTranslation = { paperId: string; pdfSource: string; ownerId: string | null; job: TranslationStatus; mode: TranslationMode };
+type PendingTranslation = { paperId: string; pdfSource: string; ownerId: string | null; job: TranslationStatus };
 const jobStore = globalThis as typeof globalThis & {
   __paperlyTranslationJobs?: Map<string, TranslationStatus>;
   __paperlyTranslationQueue?: PendingTranslation[];
@@ -116,24 +76,24 @@ function translationWasCancelled(paperId: string, job: TranslationStatus): boole
   return job.state === "cancelled" || jobs.get(paperId)?.state === "cancelled";
 }
 
-function runTranslator(paperId: string, input: string, outputDirectory: string, mode: TranslationMode, job: TranslationStatus, onProgress: (progress: { progress: number; stage: string; current: number | null; total: number | null }) => void): Promise<void> {
+function runTranslator(paperId: string, input: string, outputDirectory: string, job: TranslationStatus, onProgress: (progress: { progress: number; stage: string; current: number | null; total: number | null }) => void): Promise<void> {
   const root = process.cwd();
   const python = join(root, ".venv-pdf2zh", "bin", "python");
   const wrapper = join(root, "scripts", "pdf2zh-local.py");
-  const config = translationConfig(mode);
+  const config = translationConfig();
   return new Promise((resolve, reject) => {
-    const service = mode === "local" ? `ollama:${config.model}` : "openai";
     const threads = process.env.PDF_TRANSLATION_THREADS || "1";
-    const child = spawn(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", service, "-o", outputDirectory, "-t", threads, "--babeldoc"], {
+    const child = spawn(python, [wrapper, input, "-li", "en", "-lo", "zh", "-s", "openai", "-o", outputDirectory, "-t", threads, "--babeldoc"], {
       cwd: root,
       env: {
         ...process.env,
-        PAPERLY_TRANSLATION_MODE: mode,
+        PAPERLY_TRANSLATION_MODE: "hunyuan",
         PAPERLY_TRANSLATION_OUTPUT: join(outputDirectory, "paper-mono.pdf"),
         PAPERLY_TRANSLATION_PARTIAL_DIR: outputDirectory,
         PAPERLY_TRANSLATION_RUNTIME_HOME: join(root, ".local-pdf2zh", "runtime-home"),
-        ...(mode === "local" ? { OLLAMA_HOST: config.baseUrl, OLLAMA_MODEL: config.model } : {}),
-        ...(mode === "hunyuan" ? { OPENAI_API_KEY: config.apiKey, OPENAI_BASE_URL: config.baseUrl, OPENAI_MODEL: config.model } : {}),
+        OPENAI_API_KEY: config.apiKey,
+        OPENAI_BASE_URL: config.baseUrl,
+        OPENAI_MODEL: config.model,
         XDG_DATA_HOME: join(root, ".local-pdf2zh", "data"),
         XDG_CONFIG_HOME: join(root, ".local-pdf2zh", "config"),
         XDG_CACHE_HOME: join(root, ".local-pdf2zh", "cache"),
@@ -166,16 +126,16 @@ function runTranslator(paperId: string, input: string, outputDirectory: string, 
         if (partMarker >= 0) {
           try {
             const event = JSON.parse(line.slice(partMarker + "PAPERLY_PART:".length)) as { current?: number; total?: number; path?: string };
-            if (mode === "local" && event.path && Number.isSafeInteger(event.current) && Number.isSafeInteger(event.total)) {
+            if (event.path && Number.isSafeInteger(event.current) && Number.isSafeInteger(event.total)) {
               const current = event.current!;
               const total = event.total!;
               const path = event.path;
               previewUploads = previewUploads.then(async () => {
                 if (job.state !== "running") return;
                 const bytes = await readFile(path);
-                await uploadPaperFile(paperId, "translation-preview-local", bytes, "application/pdf");
+                await uploadPaperFile(paperId, "translation-preview-hunyuan", bytes, "application/pdf");
                 if (job.state !== "running" || current < job.previewPages) return;
-                job.previewUrl = paperFileUrl(paperId, "translation-preview-local");
+                job.previewUrl = paperFileUrl(paperId, "translation-preview-hunyuan");
                 job.previewPages = current;
                 job.current = current;
                 job.total = total;
@@ -228,9 +188,7 @@ function runTranslator(paperId: string, input: string, outputDirectory: string, 
       clearInterval(memoryTimer);
       if (processes.get(paperId) === child) processes.delete(paperId);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        reject(new Error(mode === "hunyuan"
-          ? "PDF 翻译运行时未安装；请重新部署服务以完成 Python 依赖安装。"
-          : "本地翻译器未安装；请运行 sh scripts/setup-pdf-translator.sh"));
+        reject(new Error("PDF 翻译运行时未安装；请重新部署服务以完成 Python 依赖安装。"));
         return;
       }
       reject(error);
@@ -356,14 +314,14 @@ async function saveTranslationResult(
   const completedAt = new Date().toISOString();
   const translationValues = (aiValues: Record<string, string | string[]>) => {
     const variants = validTranslationVariants(aiValues, pdfSource);
-    variants[mode] = { mode, url, source: pdfSource, engine: translationConfig(mode).fingerprint, completedAt };
+    variants[mode] = { mode, url, source: pdfSource, engine: translationConfig().fingerprint, completedAt };
     return {
       ...aiValues,
       __translated_pdf_variants: encodeTranslationVariants(variants),
       __translated_pdf_selected_mode: mode,
       __translated_pdf_url: url,
       __translated_pdf_source: pdfSource,
-      __translated_pdf_engine: translationConfig(mode).fingerprint,
+      __translated_pdf_engine: translationConfig().fingerprint,
       __translated_pdf_completed_at: completedAt,
       __translated_pdf_validation: "valid",
     };
@@ -385,20 +343,15 @@ async function saveTranslationResult(
   }
 }
 
-async function translatePdf(paperId: string, pdfSource: string, ownerId: string | null, job: TranslationStatus, mode: TranslationMode): Promise<string> {
-  if (mode === "hunyuan" && process.env.PDF_TRANSLATION_WORKER_URL) {
+async function translatePdf(paperId: string, pdfSource: string, ownerId: string | null, job: TranslationStatus): Promise<string> {
+  if (process.env.PDF_TRANSLATION_WORKER_URL) {
     try {
       const url = await runCloudTranslation(paperId, pdfSource, job);
-      await saveTranslationResult(paperId, pdfSource, ownerId, mode, url);
+      await saveTranslationResult(paperId, pdfSource, ownerId, "hunyuan", url);
       return url;
     } finally {
       abortControllers.delete(paperId);
     }
-  }
-  if (mode === "local") {
-    job.stage = "启动本地 Qwen";
-    await ensureLocalTranslator();
-    if (translationWasCancelled(paperId, job)) throw new Error("翻译已中止");
   }
   const directory = await mkdtemp(join(tmpdir(), "paperly-translation-"));
   try {
@@ -409,15 +362,15 @@ async function translatePdf(paperId: string, pdfSource: string, ownerId: string 
     await downloadPdf(response, input);
     if (translationWasCancelled(paperId, job)) throw new Error("翻译已中止");
     job.stage = "解析与翻译 PDF";
-    await runTranslator(paperId, input, directory, mode, job, (progress) => Object.assign(job, progress));
+    await runTranslator(paperId, input, directory, job, (progress) => Object.assign(job, progress));
     if (translationWasCancelled(paperId, job)) throw new Error("翻译已中止");
     job.stage = "保存译文";
     job.progress = 99;
     const translated = await readFile(join(directory, "paper-mono.pdf"));
     if (translated.byteLength > 100_000_000) throw new Error("译文 PDF 超过 100 MB");
     await assertChineseTranslation(translated);
-    const url = await uploadPaperFile(paperId, mode === "local" ? "translation-local" : "translation-hunyuan", translated, "application/pdf");
-    await saveTranslationResult(paperId, pdfSource, ownerId, mode, url);
+    const url = await uploadPaperFile(paperId, "translation-hunyuan", translated, "application/pdf");
+    await saveTranslationResult(paperId, pdfSource, ownerId, "hunyuan", url);
     return url;
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -433,7 +386,7 @@ async function drainTranslationQueue(): Promise<void> {
       jobStore.__paperlyTranslationActiveJob = pending.job;
       pending.job.stage = "下载原文";
       try {
-        const url = await translatePdf(pending.paperId, pending.pdfSource, pending.ownerId, pending.job, pending.mode ?? "local");
+        const url = await translatePdf(pending.paperId, pending.pdfSource, pending.ownerId, pending.job);
         if (pending.job.state !== "cancelled") Object.assign(pending.job, { state: "ready", progress: 100, stage: "已保存", url });
       } catch (error) {
         if (pending.job.state !== "cancelled") Object.assign(pending.job, { state: "error", error: error instanceof Error ? error.message : "PDF 翻译失败" });
@@ -465,15 +418,8 @@ function ensureTranslationQueueIsDraining(): void {
   void drainTranslationQueue();
 }
 
-export async function startTranslatePdfAction(paperId: string, options?: { mode?: TranslationMode }): Promise<TranslationStatus> {
-  const configuredMode = process.env.PDF_TRANSLATION_MODE;
-  const mode: TranslationMode = options?.mode
-    ?? (configuredMode === "local" || configuredMode === "hunyuan"
-      ? configuredMode
-      : process.env.NODE_ENV === "production" ? "hunyuan" : "local");
-  if (mode === "local" && process.env.NODE_ENV === "production") {
-    throw new Error("线上环境暂不提供本地 Qwen 翻译，请使用混元 API 翻译。");
-  }
+export async function startTranslatePdfAction(paperId: string): Promise<TranslationStatus> {
+  const mode: TranslationMode = "hunyuan";
   const ownerId = authEnabled() ? (await currentMember())?.id ?? null : null;
   if (authEnabled() && !ownerId) throw new Error("请先登录");
   const paper = await getPaper(paperId);
@@ -505,7 +451,7 @@ export async function startTranslatePdfAction(paperId: string, options?: { mode?
   const job = status("running", mode);
   job.stage = "排队中";
   jobs.set(paperId, job);
-  queue.push({ paperId, pdfSource: paper.pdf_source, ownerId, job, mode });
+  queue.push({ paperId, pdfSource: paper.pdf_source, ownerId, job });
   ensureTranslationQueueIsDraining();
   return { ...job };
 }

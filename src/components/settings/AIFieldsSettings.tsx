@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ActionError } from "@/components/ui/action-error";
 import { Switch } from "@/components/ui/switch";
 import { FieldDefinitionEditor } from "./FieldDefinitionEditor";
 import {
@@ -22,13 +23,31 @@ const TYPE_LABEL: Record<FieldDefinitionType, string> = {
 export function AIFieldsSettings({ fields }: { fields: FieldDefinition[] }) {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingField, setEditingField] = useState<FieldDefinition | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [retryAction, setRetryAction] = useState<(() => Promise<void>) | null>(null);
+
+  async function runAction(key: string, action: () => Promise<void>, failureMessage: string) {
+    setErrorMessage(null);
+    setPendingAction(key);
+    try {
+      await action();
+      setRetryAction(null);
+    } catch (error) {
+      console.error(failureMessage, error);
+      setRetryAction(() => () => runAction(key, action, failureMessage));
+      setErrorMessage(`${failureMessage}。请检查网络连接后重试。`);
+    } finally {
+      setPendingAction(null);
+    }
+  }
 
   async function toggleEnabled(field: FieldDefinition, enabled: boolean) {
-    try {
-      await updateFieldDefinitionAction(field.id, { enabled });
-    } catch (error) {
-      console.error("更新字段失败", error);
-    }
+    await runAction(
+      `toggle-${field.id}`,
+      () => updateFieldDefinitionAction(field.id, { enabled }),
+      `更新「${field.name}」失败`,
+    );
   }
 
   async function remove(field: FieldDefinition) {
@@ -36,11 +55,11 @@ export function AIFieldsSettings({ fields }: { fields: FieldDefinition[] }) {
       `确定删除字段「${field.name}」？已有 Paper 中对应的 AI 值不会删除。`,
     );
     if (!confirmed) return;
-    try {
-      await deleteFieldDefinitionAction(field.id);
-    } catch (error) {
-      console.error("删除字段失败", error);
-    }
+    await runAction(
+      `delete-${field.id}`,
+      () => deleteFieldDefinitionAction(field.id),
+      `删除「${field.name}」失败`,
+    );
   }
 
   async function move(index: number, direction: -1 | 1) {
@@ -48,15 +67,20 @@ export function AIFieldsSettings({ fields }: { fields: FieldDefinition[] }) {
     if (target < 0 || target >= fields.length) return;
     const next = [...fields];
     [next[index], next[target]] = [next[target], next[index]];
-    try {
-      await reorderFieldDefinitionsAction(next.map((field) => field.id));
-    } catch (error) {
-      console.error("调整顺序失败", error);
-    }
+    await runAction(
+      `move-${fields[index].id}`,
+      () => reorderFieldDefinitionsAction(next.map((field) => field.id)),
+      `调整「${fields[index].name}」顺序失败`,
+    );
   }
 
   return (
     <div className="space-y-4">
+      <ActionError
+        message={errorMessage}
+        retrying={pendingAction !== null}
+        onRetry={retryAction ? () => void retryAction() : undefined}
+      />
       <div className="flex items-center justify-between">
         <p className="text-sm text-muted-foreground">
           AI 字段由 FieldDefinition 动态定义，不写死在 Paper Schema 中。
@@ -89,7 +113,7 @@ export function AIFieldsSettings({ fields }: { fields: FieldDefinition[] }) {
                   aria-label={`上移 ${field.name}`}
                   className="h-6 w-6"
                   onClick={() => move(index, -1)}
-                  disabled={index === 0}
+                  disabled={index === 0 || pendingAction !== null}
                 >
                   <ArrowUp className="h-3 w-3" />
                 </Button>
@@ -99,7 +123,7 @@ export function AIFieldsSettings({ fields }: { fields: FieldDefinition[] }) {
                   aria-label={`下移 ${field.name}`}
                   className="h-6 w-6"
                   onClick={() => move(index, 1)}
-                  disabled={index === fields.length - 1}
+                  disabled={index === fields.length - 1 || pendingAction !== null}
                 >
                   <ArrowDown className="h-3 w-3" />
                 </Button>
@@ -118,11 +142,14 @@ export function AIFieldsSettings({ fields }: { fields: FieldDefinition[] }) {
               <Switch
                 checked={field.enabled}
                 onCheckedChange={(enabled) => toggleEnabled(field, enabled)}
+                disabled={pendingAction !== null}
+                aria-label={`${field.enabled ? "停用" : "启用"} ${field.name}`}
               />
 
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={pendingAction !== null}
                 onClick={() => {
                   setEditingField(field);
                   setEditorOpen(true);
@@ -131,7 +158,7 @@ export function AIFieldsSettings({ fields }: { fields: FieldDefinition[] }) {
                 <Pencil />
                 编辑
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => remove(field)}>
+              <Button variant="ghost" size="sm" disabled={pendingAction !== null} onClick={() => remove(field)}>
                 <Trash2 />
                 删除
               </Button>

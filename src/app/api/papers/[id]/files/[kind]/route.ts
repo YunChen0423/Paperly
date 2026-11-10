@@ -36,7 +36,7 @@ async function fetchStoredFile(request: Request, id: string, kind: PaperFileKind
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string; kind: string }> }) {
   const { id, kind } = await params;
-  if (!/^[0-9a-f-]{36}$/i.test(id) || !["original", "translation", "translation-local", "translation-hunyuan", "translation-preview-local", "translation-preview-hunyuan", "cover", "auto-cover"].includes(kind)) {
+  if (!/^[0-9a-f-]{36}$/i.test(id) || !["original", "translation", "translation-hunyuan", "translation-preview-hunyuan", "cover", "auto-cover"].includes(kind)) {
     return new NextResponse(null, { status: 404 });
   }
   const paper = await getPaper(id);
@@ -45,9 +45,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const variants = readTranslationVariants(paper.ai_values);
   const referenced = kind === "original" ? paper.pdf_source === url :
     kind === "translation" ? paper.ai_values.__translated_pdf_url === url || Object.values(variants).some((variant) => variant?.url === url) :
-    kind === "translation-local" ? variants.local?.url === url :
     kind === "translation-hunyuan" ? variants.hunyuan?.url === url :
-    kind === "translation-preview-local" || kind === "translation-preview-hunyuan" ? true :
+    kind === "translation-preview-hunyuan" ? true :
     paper.ai_values.__thumbnail_url === url;
   if (!referenced) return new NextResponse(null, { status: 404 });
   try {

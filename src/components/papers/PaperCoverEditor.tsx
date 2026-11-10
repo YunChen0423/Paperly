@@ -34,7 +34,7 @@ export function PaperCoverEditor({ paper }: { paper: Paper }) {
 
   return <div className="group relative">
     <PaperThumbnail key={String(paper.ai_values.__thumbnail_url || "automatic")} paper={paper} />
-    <button type="button" disabled={busy} onClick={() => setOpen(value => !value)} aria-label="编辑封面图" title="编辑封面图" className="absolute right-2 top-2 rounded-md border bg-background/95 p-1.5 text-muted-foreground opacity-0 shadow-sm hover:text-foreground group-hover:opacity-100 focus:opacity-100"><Pencil className="h-3.5 w-3.5" /></button>
+    <button type="button" disabled={busy} onClick={() => setOpen(value => !value)} aria-label="编辑封面图" data-tooltip="编辑封面图" className="absolute right-2 top-2 rounded-md border bg-background/95 p-1.5 text-muted-foreground opacity-0 shadow-sm hover:text-foreground group-hover:opacity-100 focus:opacity-100"><Pencil className="h-3.5 w-3.5" /></button>
     {open && <div className="absolute right-2 top-10 z-20 min-w-36 rounded-md border bg-background p-1 shadow-lg">
       <button type="button" className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-muted" onClick={() => { window.dispatchEvent(new CustomEvent("paperly:select-cover", { detail: { paperId: paper.id } })); setOpen(false); }}>在 PDF 框选</button>
       <button type="button" className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-muted" onClick={() => inputRef.current?.click()}>本地上传图片</button>

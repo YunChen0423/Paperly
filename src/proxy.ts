@@ -1,10 +1,31 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { COMPANION_SESSION_COOKIE, verifyCompanionToken } from "@/lib/auth/companion-session";
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
-  if (path === "/api/health") {
+  // Machine-to-machine endpoints perform their own secret validation and do
+  // not carry a browser Supabase session.
+  if (path === "/api/health"
+    || path === "/api/discovery/run"
+    || path === "/api/apple-app-site-association"
+    || path === "/.well-known/apple-app-site-association"
+    || path === "/open/reader"
+    || path === "/companion/bootstrap") {
     return NextResponse.next({ request });
+  }
+
+  const companionPath = path === "/floating-reader"
+    || path.startsWith("/floating-reader/")
+    || path === "/api/reading-suggestions"
+    || path === "/api/companion/status"
+    || path.startsWith("/api/papers/");
+  if (companionPath) {
+    const companionSession = await verifyCompanionToken(
+      request.cookies.get(COMPANION_SESSION_COOKIE)?.value,
+      "session",
+    );
+    if (companionSession) return NextResponse.next({ request });
   }
 
   if (process.env.PAPERLY_AUTH_ENABLED !== "true") {
@@ -82,5 +103,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|mjs)$).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|downloads/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|mjs)$).*)"],
 };

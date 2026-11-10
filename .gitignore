@@ -14,6 +14,8 @@
 /.next/
 /.next-dev/
 /out/
+/.build/
+/desktop/PaperlyCompanion/.build/
 /public/pdf.worker.min.mjs
 
 # production

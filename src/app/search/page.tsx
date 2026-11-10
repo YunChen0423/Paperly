@@ -24,7 +24,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
 
   return <div className="mx-auto w-full max-w-5xl space-y-6 p-6 lg:p-8">
     <header className="space-y-1">
-      <h1 className="text-2xl font-bold">全文统一搜索</h1>
+      <div className="flex items-center gap-2"><h1 className="text-2xl font-bold">Full-text Search</h1><Badge variant="secondary">开发中</Badge></div>
       <p className="text-sm text-muted-foreground">一次搜索论文信息、PDF 正文、笔记、高亮、知识卡片和 AI 字段。</p>
     </header>
 

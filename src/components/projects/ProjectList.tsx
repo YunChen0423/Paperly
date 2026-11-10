@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Plus } from "lucide-react";
+import { ActionError } from "@/components/ui/action-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,9 +29,11 @@ export function ProjectList({ projects }: { projects: Project[] }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [pending, setPending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   async function create() {
     if (!name.trim()) return;
+    setErrorMessage(null);
     setPending(true);
     try {
       await createProjectAction({ name: name.trim(), description: description });
@@ -39,6 +42,7 @@ export function ProjectList({ projects }: { projects: Project[] }) {
       setDescription("");
     } catch (error) {
       console.error("创建 Project 失败", error);
+      setErrorMessage("Project 没有创建。你的输入仍然保留，请检查网络连接后重试。");
     } finally {
       setPending(false);
     }
@@ -46,7 +50,7 @@ export function ProjectList({ projects }: { projects: Project[] }) {
 
   return (
     <div className="space-y-4">
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (nextOpen) setErrorMessage(null); }}>
         <DialogTrigger asChild>
           <Button>
             <Plus />
@@ -58,6 +62,7 @@ export function ProjectList({ projects }: { projects: Project[] }) {
             <DialogTitle>新建 Project</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
+            <ActionError message={errorMessage} retrying={pending} onRetry={() => void create()} />
             <div className="grid gap-1.5">
               <Label htmlFor="project-name">名称</Label>
               <Input

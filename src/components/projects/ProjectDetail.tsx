@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ActionError } from "@/components/ui/action-error";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
@@ -35,10 +36,19 @@ export function ProjectDetail({
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description ?? "");
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [failedAction, setFailedAction] = useState<"save" | "delete" | null>(null);
   const readingCount = papers.filter(paper => paper.reading_status === "Reading").length;
   const readCount = papers.filter(paper => paper.reading_status === "Read").length;
 
+  function clearFailure() {
+    setErrorMessage(null);
+    setFailedAction(null);
+  }
+
   async function save() {
+    clearFailure();
     setSaving(true);
     try {
       await updateProjectAction(project.id, {
@@ -48,26 +58,41 @@ export function ProjectDetail({
       setEditing(false);
     } catch (error) {
       console.error("保存 Project 失败", error);
+      setFailedAction("save");
+      setErrorMessage("Project 没有保存。你的输入仍然保留，请检查网络连接后重试。");
     } finally {
       setSaving(false);
     }
   }
 
   async function remove() {
-    const confirmed = window.confirm(
-      "确定删除这个 Project？论文与知识卡片本身不会被删除，仅解除关联。",
-    );
-    if (!confirmed) return;
+    if (failedAction !== "delete") {
+      const confirmed = window.confirm(
+        "确定删除这个 Project？论文与知识卡片本身不会被删除，仅解除关联。",
+      );
+      if (!confirmed) return;
+    }
+    clearFailure();
+    setDeleting(true);
     try {
       await deleteProjectAction(project.id);
       router.push("/projects");
     } catch (error) {
       console.error("删除 Project 失败", error);
+      setFailedAction("delete");
+      setErrorMessage("Project 没有删除，现有内容保持不变。请检查网络连接后重试。");
+    } finally {
+      setDeleting(false);
     }
   }
 
   return (
     <div className="space-y-6">
+      <ActionError
+        message={errorMessage}
+        retrying={saving || deleting}
+        onRetry={failedAction === "save" ? () => void save() : failedAction === "delete" ? () => void remove() : undefined}
+      />
       <div className="flex items-start justify-between gap-4">
         {editing ? (
           <div className="flex-1 space-y-2">
@@ -78,10 +103,10 @@ export function ProjectDetail({
               rows={3}
             />
             <div className="flex gap-2">
-              <Button size="sm" onClick={save} disabled={saving}>
+              <Button size="sm" onClick={save} disabled={saving || deleting}>
                 {saving ? "保存中…" : "保存"}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              <Button size="sm" variant="ghost" disabled={saving || deleting} onClick={() => { clearFailure(); setEditing(false); }}>
                 取消
               </Button>
             </div>
@@ -98,6 +123,7 @@ export function ProjectDetail({
               variant="outline"
               size="sm"
               onClick={() => {
+                clearFailure();
                 setName(project.name);
                 setDescription(project.description ?? "");
                 setEditing(true);
@@ -106,9 +132,9 @@ export function ProjectDetail({
               <Pencil />
               编辑
             </Button>
-            <Button variant="ghost" size="sm" onClick={remove}>
+            <Button variant="ghost" size="sm" disabled={deleting} onClick={remove}>
               <Trash2 />
-              删除
+              {deleting ? "删除中…" : "删除"}
             </Button>
           </div>
         )}

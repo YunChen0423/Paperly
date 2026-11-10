@@ -10,6 +10,7 @@ export function SettingsTabs() {
     {[
       { href: "/settings", label: "Paper Fields" },
       { href: "/settings/ai-fields", label: "AI Fields" },
+      { href: "/settings/discovery", label: "自动搜论文" },
     ].map(tab => {
       const active = tab.href === "/settings" ? pathname === "/settings" || pathname === "/settings/paper-fields" : pathname === tab.href;
       return <Link key={tab.href} href={tab.href} role="tab" aria-selected={active} aria-current={active ? "page" : undefined} className={cn("-mb-px border-b-2 px-1 pb-3 text-sm font-medium transition-colors", active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>{tab.label}</Link>;

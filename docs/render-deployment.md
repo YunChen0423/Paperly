@@ -6,7 +6,7 @@ Python, Poppler, fonts, and the PDFMathTranslate runtime.
 ## Service settings
 
 - Language: `Docker`
-- Branch while testing: `codex/private-accounts-r2`
+- Branch: `main`
 - Root directory: leave empty
 - Compute: `Free` is acceptable for login and light testing
 - Health check path: `/api/health`
@@ -28,14 +28,14 @@ NEXT_PUBLIC_SUPABASE_URL
 NEXT_PUBLIC_SUPABASE_ANON_KEY
 SUPABASE_SERVICE_ROLE_KEY
 PAPERLY_AUTH_ENABLED=true
-NEXT_PUBLIC_SITE_URL=https://<service-name>.onrender.com
+NEXT_PUBLIC_SITE_URL=https://paperly-7ck5.onrender.com
+COMPANION_SESSION_SECRET=<long-random-secret>
 
 R2_ACCOUNT_ID
 R2_ACCESS_KEY_ID
 R2_SECRET_ACCESS_KEY
 R2_BUCKET
 
-PDF_TRANSLATION_MODE=hunyuan
 PDF_TRANSLATION_WORKER_URL=https://your-cloud-run-worker.run.app
 PDF_TRANSLATION_WORKER_SECRET=replace-with-a-long-random-secret
 HUNYUAN_API_KEY
@@ -45,6 +45,9 @@ HUNYUAN_MODEL=hy-mt2-pro
 OPENAI_API_KEY
 OPENAI_BASE_URL=https://api.deepseek.com
 OPENAI_MODEL=deepseek-v4-flash
+
+OPENALEX_API_KEY=<optional-for-light-use>
+CRON_SECRET=<long-random-secret>
 ```
 
 When `PDF_TRANSLATION_WORKER_URL` is configured, high-memory PDF processing runs
@@ -59,12 +62,64 @@ role, R2, Hunyuan, and OpenAI credentials remain runtime-only.
 Do not configure Ollama on a Render Free instance. Its model and memory needs
 exceed the free service's practical limits; use the Hunyuan translation mode.
 
+## Database migrations
+
+Before enabling paper discovery, run the following file in the Supabase SQL
+Editor:
+
+```text
+supabase/migrations/0004_paper_discovery_tasks.sql
+```
+
+Until the migration is applied, Paperly shows an initialization notice instead
+of crashing the settings page. The migration is not run automatically by a
+Render Git deployment.
+
+## Scheduled paper discovery
+
+`vercel.json` schedules are not used by Render. Create a Render Cron Job (or an
+equivalent external scheduler) that runs once per day and calls:
+
+```bash
+curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
+  https://paperly-7ck5.onrender.com/api/discovery/run
+```
+
+Use the same `CRON_SECRET` value on the web service and the scheduler. The API
+checks due dates itself, so a daily trigger supports both three-day and weekly
+tasks without running them early.
+
+## Desktop reader
+
+The beta download is committed at
+`public/downloads/Paperly-Companion-macOS.zip`, so Docker deployments serve it
+at `/downloads/Paperly-Companion-macOS.zip`. Rebuild it on macOS after native
+changes with `npm run companion:package`.
+
+The current beta uses the `paperly://` custom scheme and an ad-hoc signature.
+After Apple Developer enrollment, configure these additional variables:
+
+```text
+APPLE_TEAM_ID=<team-id>
+PAPERLY_COMPANION_BUNDLE_ID=app.paperly.companion
+```
+
+Then enable the example Associated Domains entitlement, sign with Developer
+ID, notarize the archive, and verify:
+
+```text
+https://paperly-7ck5.onrender.com/.well-known/apple-app-site-association
+```
+
+Without `APPLE_TEAM_ID`, that endpoint intentionally returns HTTP 503 and the
+website continues to use the beta custom-scheme flow.
+
 ## Supabase Auth
 
 After Render assigns the service URL, set the same origin in Supabase Auth:
 
-- Site URL: `https://<service-name>.onrender.com`
-- Redirect allow list: `https://<service-name>.onrender.com/auth/callback`
+- Site URL: `https://paperly-7ck5.onrender.com`
+- Redirect allow list: `https://paperly-7ck5.onrender.com/auth/callback`
 
 Changing to a custom domain later requires updating `NEXT_PUBLIC_SITE_URL`, the
 Supabase Site URL, and the redirect allow list, followed by a new deployment.

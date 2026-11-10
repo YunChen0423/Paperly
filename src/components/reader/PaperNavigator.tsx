@@ -13,6 +13,7 @@ import { readPdfOutline, type OutlineEntry, type OutlineResult } from "@/lib/pdf
 import { generatePaperFrameworkAction } from "@/features/papers/paper-framework-action";
 import { parsePaperMap } from "@/lib/papers/paper-map";
 import { PAPER_MAP_STAGES, type PaperMap, type PaperMapIcon, type PaperMapStage } from "@/types/paper-map";
+import { beginAiActivity } from "@/lib/ai-activity";
 
 const stagePresentation: Record<PaperMapStage, { eyebrow: string; label: string; hint: string; color: string; tint: string }> = {
   why: { eyebrow: "WHY", label: "为什么要研究", hint: "背景与缺口", color: "text-sky-700 dark:text-sky-300", tint: "border-sky-200 bg-sky-50/80 dark:border-sky-900 dark:bg-sky-950/30" },
@@ -92,9 +93,10 @@ export function PaperNavigator({ document, paperId, title, page, savedFramework,
   });
   async function generateFramework(force = false) {
     setGenerating(true); setError(null);
+    const endActivity = beginAiActivity("生成论文图解");
     try { setPaperMap(await generatePaperFrameworkAction(paperId, force)); }
     catch (err) { setError(err instanceof Error ? err.message : "论文图解生成失败，请重试。"); }
-    finally { setGenerating(false); }
+    finally { endActivity(); setGenerating(false); }
   }
 
   return <div ref={panelRef} className="absolute bottom-0 left-2 top-3 z-30">
@@ -146,7 +148,7 @@ export function PaperNavigator({ document, paperId, title, page, savedFramework,
                       {fallbackNodes.map((node) => {
                         const Icon = iconPresentation[node.visual.icon] ?? Lightbulb;
                         const evidence = node.evidence[0];
-                        return <button key={node.id} onClick={() => jump({ page: evidence.page, top: 0, title: evidence.quote })} className="group w-full rounded-xl border bg-background p-2.5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md" title={node.detail || node.summary}>
+                        return <button key={node.id} onClick={() => jump({ page: evidence.page, top: 0, title: evidence.quote })} className="group w-full rounded-xl border bg-background p-2.5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md" data-tooltip={node.detail || node.summary}>
                           <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${presentation.tint} ${presentation.color}`}><Icon className="h-3.5 w-3.5" /></span>
                           <span className="mt-2 block text-xs font-semibold leading-4">{node.label}</span>
                           <span className="mt-1 block text-[10px] leading-4 text-muted-foreground">{node.summary}</span>
@@ -159,7 +161,7 @@ export function PaperNavigator({ document, paperId, title, page, savedFramework,
               </div>
             </div>
             <div className="mt-3 flex items-center justify-between gap-3 border-t pt-2">
-              <p className="min-w-0 truncate text-[10px] text-muted-foreground" title={title}>点击任一卡片可定位并高亮论文依据 · {title}</p>
+              <p className="min-w-0 truncate text-[10px] text-muted-foreground" data-tooltip={title}>点击任一卡片可定位并高亮论文依据 · {title}</p>
               <div className="flex shrink-0 gap-1">
                 {paperMap.nodes.some((node) => !node.visual.showOnOverview) && <Button variant="ghost" size="sm" className="h-7 text-[10px]" onClick={() => setShowAllNodes((current) => !current)}>{showAllNodes ? "只看主线" : "展开细节"}</Button>}
                 <Button variant="ghost" size="sm" className="h-7 text-[10px]" disabled={generating} onClick={() => void generateFramework(true)}><RefreshCw className={generating ? "animate-spin" : ""} />重新生成</Button>

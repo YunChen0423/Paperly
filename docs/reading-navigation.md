@@ -22,16 +22,15 @@ References:
 
 The newer PDFMathTranslate-next is also based on BabelDOC. This implementation reuses the project's tested installed engine rather than requiring a new runtime. This does not establish parity with Doubao; evaluate representative paper pages for terminology, fluency, numbers/negation, and layout before claiming equivalent quality.
 
-Use the dropdown beside the translation icon to choose either local Qwen or Hunyuan Hy-MT2-Pro. Local mode keeps body text on the machine and consumes no API tokens. Hunyuan mode sends extracted paragraphs to Tencent TokenHub and consumes its quota. Existing PDFs are not bulk retranslated. Automatic translation follows `PDF_TRANSLATION_MODE`, which defaults to `local`.
+Translation now has one default mode backed by Hunyuan Hy-MT2-Pro. The reader no longer exposes a local-model selector. Existing PDFs are not bulk retranslated. While a translation is running, the worker publishes a growing preview PDF so completed pages can appear before the whole paper finishes.
 
 Optional environment variables (see `.env.example`):
-- `PDF_TRANSLATION_MODE`: `local` or `hunyuan`.
-- `PDF_TRANSLATION_LOCAL_MODEL`, `OLLAMA_BASE_URL`: local Qwen settings.
 - `HUNYUAN_API_KEY`, `HUNYUAN_BASE_URL`, `HUNYUAN_MODEL`: Tencent TokenHub settings.
+- `PDF_TRANSLATION_WORKER_URL`, `PDF_TRANSLATION_WORKER_SECRET`: optional remote worker with incremental page events.
 
-The two translated PDFs are saved independently in the existing storage backend. Their URLs, source PDF, engine fingerprints and completion times are recorded in `papers.ai_values`. The dropdown marks generated variants, and selecting one reads the saved PDF without calling its model again. A failed run leaves every saved variant intact. Translation jobs remain process-local; restarting the dev server interrupts them.
+The translated PDF is saved in the existing storage backend. Its URL, source PDF, engine fingerprint and completion time are recorded in `papers.ai_values`; a valid saved PDF is reused without another model call. A failed run leaves the last valid translation intact. Translation jobs remain process-local; restarting the dev server interrupts them.
 
-Run `sh scripts/setup-pdf-translator.sh` once on every persistent worker to prepare the PDF layout runtime and Chinese font in Paperly's ignored `.local-pdf2zh` directory. Local Qwen also requires `sh scripts/setup-local-translator.sh`.
+Run `sh scripts/setup-pdf-translator.sh` once on every persistent worker to prepare the PDF layout runtime and Chinese font in Paperly's ignored `.local-pdf2zh` directory.
 
 ## Source normalization
 

@@ -48,7 +48,7 @@ export function PaperInformationPanel({ paper, projects, warning, editingContent
       {[["basic", "基础信息"], ["ai", "核心内容"], ["cards", "Knowledge Cards"], ["notes", "My Notes"]].map(([value, label]) =>
         <TabsTrigger key={value} value={value} className="min-w-fit rounded-none border-b-2 border-transparent bg-transparent px-1.5 py-2 text-xs font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none">{label}</TabsTrigger>)}
     </TabsList>
-    {collapseInformation && <button type="button" onClick={collapseInformation} aria-label="收起论文信息栏" title="收起论文信息栏" className="shrink-0 rounded p-1.5 text-muted-foreground hover:bg-muted/40 hover:text-foreground"><PanelRightClose className="h-4 w-4" /></button>}
+    {collapseInformation && <button type="button" onClick={collapseInformation} aria-label="收起论文信息栏" data-tooltip="收起论文信息栏" className="shrink-0 rounded p-1.5 text-muted-foreground hover:bg-muted/40 hover:text-foreground"><PanelRightClose className="h-4 w-4" /></button>}
     </div>
     <TabsContent value="basic" className="space-y-4">
       {warning}
@@ -62,7 +62,7 @@ export function PaperInformationPanel({ paper, projects, warning, editingContent
             <h1 className="break-words text-lg font-semibold leading-snug">{paper.chinese_title || paper.title}</h1>
             {paper.chinese_title && <p className="mt-1 break-words text-sm leading-relaxed text-muted-foreground">{paper.title}</p>}
           </div>
-          <Button size="icon" variant="ghost" className="h-7 w-7 shrink-0" title="编辑基础信息" aria-label="编辑基础信息" onClick={() => setEditing(true)}><Pencil className="h-3.5 w-3.5" /></Button>
+          <Button size="icon" variant="ghost" className="h-7 w-7 shrink-0" data-tooltip="编辑基础信息" aria-label="编辑基础信息" onClick={() => setEditing(true)}><Pencil className="h-3.5 w-3.5" /></Button>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {paper.paper_types.map(type => <Badge key={type} variant="secondary">{type}</Badge>)}

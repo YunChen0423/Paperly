@@ -121,7 +121,7 @@ export function MissingPdfState({ paper }: { paper: Paper }) {
         </div>
         <div className="min-w-0 flex-1">
           <h2 className="text-lg font-semibold">暂时无法读取这篇论文的 PDF</h2>
-          <p className="mt-1.5 text-sm leading-6 text-muted-foreground" title={fullReason}>{reason}</p>
+          <p className="mt-1.5 text-sm leading-6 text-muted-foreground" data-tooltip={fullReason}>{reason}</p>
           {paper.website_url && (
             <a className="mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-primary hover:underline" href={paper.website_url} target="_blank" rel="noreferrer">
               查看原论文网页 <ExternalLink className="h-3 w-3" />

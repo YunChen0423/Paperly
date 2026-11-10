@@ -1,4 +1,4 @@
-export type TranslationMode = "local" | "hunyuan";
+export type TranslationMode = "hunyuan";
 
 export type CachedTranslation = {
   mode: TranslationMode;
@@ -13,13 +13,12 @@ export type TranslationVariants = Partial<Record<TranslationMode, CachedTranslat
 type AiValues = Record<string, string | string[]>;
 
 function isTranslationMode(value: unknown): value is TranslationMode {
-  return value === "local" || value === "hunyuan";
+  return value === "hunyuan";
 }
 
 function inferLegacyMode(engine: unknown): TranslationMode | null {
   if (typeof engine !== "string") return null;
   if (engine.startsWith("hunyuan-")) return "hunyuan";
-  if (engine.startsWith("ollama-")) return "local";
   return null;
 }
 
@@ -29,7 +28,7 @@ export function readTranslationVariants(aiValues: AiValues): TranslationVariants
   if (typeof encoded === "string") {
     try {
       const parsed = JSON.parse(encoded) as Record<string, Partial<CachedTranslation>>;
-      for (const mode of ["local", "hunyuan"] as const) {
+      for (const mode of ["hunyuan"] as const) {
         const value = parsed[mode];
         if (value && value.mode === mode && typeof value.url === "string" && typeof value.source === "string" && typeof value.engine === "string") {
           variants[mode] = { mode, url: value.url, source: value.source, engine: value.engine, completedAt: typeof value.completedAt === "string" ? value.completedAt : "" };
@@ -40,8 +39,8 @@ export function readTranslationVariants(aiValues: AiValues): TranslationVariants
     }
   }
 
-  // Existing installations stored one translation only. Treat a valid local
-  // or Hunyuan record as the first cached variant without re-running it.
+  // Existing installations stored one translation only. Preserve a valid
+  // Hunyuan record without re-running it; retired local variants are ignored.
   const legacyMode = inferLegacyMode(aiValues.__translated_pdf_engine);
   if (legacyMode && !variants[legacyMode] && aiValues.__translated_pdf_validation !== "invalid" && typeof aiValues.__translated_pdf_url === "string" && typeof aiValues.__translated_pdf_source === "string") {
     variants[legacyMode] = {

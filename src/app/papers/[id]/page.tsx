@@ -18,6 +18,7 @@ import { DatabaseUnavailable } from "@/components/ui/database-unavailable";
 import { PaperInformationPanel } from "@/components/papers/PaperInformationPanel";
 import { PaperRelatedCards } from "@/components/papers/PaperRelatedCards";
 import { listCardsForPaper } from "@/features/knowledge-cards/knowledge-card-service";
+import { readPaperReadingProgress } from "@/features/papers/reading-progress";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 900;
@@ -27,7 +28,7 @@ export default async function PaperDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ importWarning?: string }>;
+  searchParams: Promise<{ importWarning?: string; page?: string; offset?: string }>;
 }) {
   const { id } = await params;
   const query = await searchParams;
@@ -42,6 +43,12 @@ export default async function PaperDetailPage({
   if (read.unavailable) return <DatabaseUnavailable />;
   const { result: [paper, projects, initialFields, highlights, relatedCards], stale } = read;
   if (!paper) notFound();
+  const savedProgress = readPaperReadingProgress(paper.ai_values);
+  const initialPage = query.page ? Number.parseInt(query.page, 10) || 1 : savedProgress?.markerPage ?? savedProgress?.page ?? 1;
+  const requestedOffset = query.offset ? Number.parseFloat(query.offset) : Number.NaN;
+  const initialPageOffset = Number.isFinite(requestedOffset)
+    ? Math.max(0, Math.min(1, requestedOffset))
+    : savedProgress?.markerOffset ?? savedProgress?.pageOffset ?? 0;
 
   const missingMetadata = [
     !paper.chinese_title && "中文简要标题",
@@ -57,7 +64,7 @@ export default async function PaperDetailPage({
   }
 
   return (
-    <PaperDetailLayout title={paper.title} reader={<PDFViewerLoader paper={paper} initialHighlights={highlights} detailMode />} information={<PaperInformationPanel paper={paper} projects={projects}
+    <PaperDetailLayout title={paper.title} reader={<PDFViewerLoader paper={paper} initialHighlights={highlights} initialPage={initialPage} initialPageOffset={initialPageOffset} detailMode />} information={<PaperInformationPanel paper={paper} projects={projects}
       warning={<>{stale && <DatabaseStaleNotice />}{query.importWarning === "1" && (
         <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           论文已导入。{missingMetadata.length > 0

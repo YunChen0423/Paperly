@@ -13,6 +13,7 @@ export function PDFViewerLoader({
   paper,
   initialHighlights,
   initialPage,
+  initialPageOffset,
   initialHighlightId,
   compact,
   sourceFocus,
@@ -21,6 +22,7 @@ export function PDFViewerLoader({
   paper: Paper;
   initialHighlights: Highlight[];
   initialPage?: number;
+  initialPageOffset?: number;
   initialHighlightId?: string;
   compact?: boolean;
   sourceFocus?: { text: string | null; position: HighlightPosition | null };
@@ -31,6 +33,7 @@ export function PDFViewerLoader({
       paper={paper}
       initialHighlights={initialHighlights}
       initialPage={initialPage}
+      initialPageOffset={initialPageOffset}
       initialHighlightId={initialHighlightId}
       compact={compact}
       sourceFocus={sourceFocus}
