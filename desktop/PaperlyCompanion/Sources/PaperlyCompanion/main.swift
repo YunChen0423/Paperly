@@ -502,7 +502,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   private func openReader(_ destination: URL) {
     rememberSiteURL(from: destination)
     hasReaderContent = true
-    if let current = webView?.url, current.path == destination.path {
+    // Reuse the mounted reader only when it belongs to the same deployment.
+    // Comparing the path alone lets a reader restored from localhost consume a
+    // production open command without navigating, so "Continue on web" then
+    // inherits localhost from window.location.origin.
+    if let current = webView?.url,
+       current.scheme == destination.scheme,
+       current.host == destination.host,
+       current.port == destination.port,
+       current.path == destination.path {
       let encoded = javascriptString(destination.absoluteString)
       webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('paperly-native-open',{detail:{url:\(encoded)}}))")
     } else {
