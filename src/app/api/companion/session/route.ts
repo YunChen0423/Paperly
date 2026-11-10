@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { currentMember } from "@/lib/auth/server";
 import { createCompanionToken } from "@/lib/auth/companion-session";
+import { companionOrigin } from "@/lib/companion-origin";
 
 export async function GET(request: NextRequest) {
   const member = await currentMember();
@@ -12,10 +13,11 @@ export async function GET(request: NextRequest) {
   }
 
   const ticket = await createCompanionToken("ticket", member.id, 120);
-  const bootstrap = new URL("/companion/bootstrap", request.nextUrl.origin);
+  const origin = companionOrigin(request.url);
+  const bootstrap = new URL("/companion/bootstrap", origin);
   bootstrap.searchParams.set("ticket", ticket);
   bootstrap.searchParams.set("returnTo", returnTo);
-  const universalUrl = new URL("/open/reader", request.nextUrl.origin);
+  const universalUrl = new URL("/open/reader", origin);
   universalUrl.searchParams.set("ticket", ticket);
   universalUrl.searchParams.set("returnTo", returnTo);
   return NextResponse.json({

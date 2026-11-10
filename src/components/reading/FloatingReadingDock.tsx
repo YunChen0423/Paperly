@@ -14,13 +14,13 @@ import { loadReadingSession } from "@/lib/reading-session";
 import {
   COMPANION_OPEN_EVENT,
   companionWasInstalled,
-  forgetCompanionInstallation,
   sendCompanionCommand,
   setCompanionActive,
 } from "@/lib/companion";
 
 type ReadingSuggestion = { id: string; title: string; chineseTitle: string | null };
 type ReadingTarget = { paperId: string; page: number; pageOffset: number };
+const COMPANION_CONFIRM_TIMEOUT_MS = 3000;
 
 export function FloatingReadingDock() {
   const [active, setActive] = useState<boolean | null>(null);
@@ -39,14 +39,21 @@ export function FloatingReadingDock() {
     const check = async () => {
       try {
         const response = await fetch("/api/companion/status", { signal: controller.signal, cache: "no-store" });
-        const payload = response.ok ? await response.json() as { active: boolean } : { active: false };
+        const payload = response.ok ? await response.json() as { active: boolean } : null;
+        if (!payload) {
+          if (!controller.signal.aborted) setActive((current) => current ?? false);
+          return;
+        }
         if (!controller.signal.aborted) {
           setActive(payload.active);
           setCompanionActive(payload.active);
-          if (payload.active) setError(null);
+          if (payload.active) {
+            setError(null);
+            setSetupOpen(false);
+          }
         }
       } catch {
-        if (!controller.signal.aborted) setActive(false);
+        if (!controller.signal.aborted) setActive((current) => current ?? false);
       }
     };
     void check();
@@ -88,7 +95,11 @@ export function FloatingReadingDock() {
       x: window.screenX + bounds.left + bounds.width / 2,
       y: window.screenY + browserTopInset + bounds.top + bounds.height / 2,
     } : undefined);
-    sendCompanionCommand("open", payload.url, anchor);
+    const bootstrapUrl = new URL(payload.url);
+    // Only the ticket/path comes from the API; the browser knows the public
+    // origin even when a reverse proxy rewrites the server's request URL.
+    const publicBootstrap = new URL(`${bootstrapUrl.pathname}${bootstrapUrl.search}`, window.location.origin);
+    sendCompanionCommand("open", publicBootstrap.toString(), anchor);
   }, []);
 
   const waitForCompanion = useCallback(async (timeoutMs: number) => {
@@ -96,18 +107,18 @@ export function FloatingReadingDock() {
     while (Date.now() < deadline) {
       await new Promise((resolve) => window.setTimeout(resolve, 500));
       try {
-        const response = await fetch("/api/companion/status", { cache: "no-store" });
+        const response = await fetch("/api/companion/status", { cache: "no-store", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
         if (response.ok && ((await response.json()) as { active: boolean }).active) {
           setActive(true);
           setCompanionActive(true);
           setSetupOpen(false);
-          return;
+          return true;
         }
       } catch {
         // Keep polling until the short launch window expires.
       }
     }
-    throw new Error("未检测到桌面工具。请先完成下载和安装，再点击打开。");
+    return false;
   }, []);
 
   const launch = useCallback(async (showSetupOnFailure = false) => {
@@ -117,11 +128,14 @@ export function FloatingReadingDock() {
     setError(null);
     try {
       await openNativeReader();
-      await waitForCompanion(2000);
+      const confirmed = await waitForCompanion(COMPANION_CONFIRM_TIMEOUT_MS);
+      if (!confirmed) {
+        setError("暂未确认桌面连接。如果浮窗已经打开，可以关闭此提示继续阅读；尚未安装时请下载安装。");
+        setSetupOpen(true);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "暂时无法打开桌面浮窗，请重试。");
       if (showSetupOnFailure) {
-        forgetCompanionInstallation();
         setSetupOpen(true);
       }
     } finally {
@@ -164,7 +178,7 @@ export function FloatingReadingDock() {
 
   // The running native bubble is the single purple control. After quitting,
   // its heartbeat expires and the grey webpage launcher becomes available.
-  if (active !== false) return null;
+  if (active === true) return null;
   return <div className="fixed bottom-6 right-6 z-[70] print:hidden">
     <Dialog open={setupOpen} onOpenChange={(open) => {
       setSetupOpen(open);
