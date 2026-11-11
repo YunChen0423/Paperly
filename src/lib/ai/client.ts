@@ -4,6 +4,7 @@ export type ChatMessage = {
 };
 
 export type GenerateOptions = {
+  timeoutMs?: number;
   temperature?: number;
   maxTokens?: number;
   thinking?: "disabled" | "enabled";
@@ -59,6 +60,7 @@ export async function generateText(
   await consumeAiQuota(options.quotaUserId);
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
+    signal: options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
     method: "POST",
     headers: {
       "Content-Type": "application/json",

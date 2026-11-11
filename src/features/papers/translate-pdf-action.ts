@@ -447,6 +447,11 @@ export async function startTranslatePdfAction(paperId: string): Promise<Translat
     ensureTranslationQueueIsDraining();
     return { ...existing };
   }
+  // A web instance must not silently become a Python/ML worker when its
+  // external worker setting is missing. The Render memory limit includes child processes.
+  if (process.env.RENDER === "true" && !process.env.PDF_TRANSLATION_WORKER_URL && process.env.PAPERLY_ALLOW_IN_PROCESS_TRANSLATION !== "true") {
+    throw new Error("自动翻译服务尚未配置，请联系管理员配置云端翻译服务。原文仍可正常阅读。");
+  }
   if (mode === "hunyuan") await consumeAiQuota();
   const job = status("running", mode);
   job.stage = "排队中";

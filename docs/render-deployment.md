@@ -8,7 +8,7 @@ Python, Poppler, fonts, and the PDFMathTranslate runtime.
 - Language: `Docker`
 - Branch: `main`
 - Root directory: leave empty
-- Compute: `Free` is acceptable for login and light testing
+- Compute: small instances are for login and light testing; PDF workloads must be load-tested against the actual RAM limit
 - Health check path: `/api/health`
 - Auto-deploy: `On Commit`
 
@@ -50,7 +50,7 @@ OPENALEX_API_KEY=<optional-for-light-use>
 CRON_SECRET=<long-random-secret>
 ```
 
-When `PDF_TRANSLATION_WORKER_URL` is configured, high-memory PDF processing runs
+When `PDF_TRANSLATION_WORKER_URL` is configured, high-memory PDF translation runs
 on Cloud Run instead of the Render web instance. See
 [`docs/cloud-run-pdf-worker.md`](./cloud-run-pdf-worker.md). The Hunyuan API key
 can then be removed from Render and kept only on Cloud Run.
@@ -61,6 +61,32 @@ role, R2, Hunyuan, and OpenAI credentials remain runtime-only.
 
 Do not configure Ollama on a Render Free instance. Its model and memory needs
 exceed the free service's practical limits; use the Hunyuan translation mode.
+
+## Memory exhaustion checks
+
+If Render reports a memory-limit restart, compare the Memory graph and runtime
+logs at that exact time. A healthy `/api/health` after restart does not prove
+the peak has been fixed. `[Paperly PDF] start/end` logs include RSS, V8 heap,
+external and ArrayBuffer memory for each heavy task. Linux cgroup v2 also logs
+`containerMB` and `limitMB`, including child processes. Process RSS excludes
+child processes; Render metrics include the whole instance.
+
+PDF text extraction, full-text indexing and uncached thumbnails share one
+process-wide gate. Busy thumbnails return 429 with Retry-After and retry in the
+browser. Import admission is checked before reading the multipart body; a second
+import receives 429 instead of allocating another large PDF. AI recognition has
+bounded attempts/timeouts; imports show progress without blocking the page.
+
+On Render, configure `PDF_TRANSLATION_WORKER_URL` and
+`PDF_TRANSLATION_WORKER_SECRET`. Missing worker configuration no longer falls
+back silently to a local Python/ML process. `PAPERLY_ALLOW_IN_PROCESS_TRANSLATION=true`
+is an explicit opt-in only for instances with sufficient tested RAM. Original
+PDF reading still works without translation.
+
+For continuing OOMs after these fixes, use a plan with **more RAM**, not merely
+a paid plan with the same memory cap. A 2 GB web instance is a reasonable next
+test target, not a guarantee for every PDF. Keep translation on its external
+worker and compare measured peak RAM before choosing a larger plan.
 
 ## Database migrations
 

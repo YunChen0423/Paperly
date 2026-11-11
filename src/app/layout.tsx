@@ -3,6 +3,7 @@ import "./globals.css";
 import { AppShell } from "@/components/layout/AppShell";
 import { authEnabled } from "@/lib/auth/server";
 import { TooltipSystem } from "@/components/ui/TooltipSystem";
+import { PaperImportProvider } from "@/components/papers/PaperImportProvider";
 
 export const metadata: Metadata = {
   title: "Paperly",
@@ -15,7 +16,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <body className="min-h-screen antialiased">
-        <AppShell showLogout={authEnabled()}>{children}</AppShell>
+        <PaperImportProvider><AppShell showLogout={authEnabled()}>{children}</AppShell></PaperImportProvider>
         <TooltipSystem />
       </body>
     </html>

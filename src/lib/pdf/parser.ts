@@ -1,5 +1,6 @@
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { fetchPaperFile } from "@/lib/storage/paper-files";
+import { withPdfWork } from "./work-limit";
 
 export type PdfMetadata = {
   title?: string;
@@ -41,10 +42,15 @@ export async function parsePdfBuffer(
   buffer: ArrayBuffer,
   maxPages?: number,
 ): Promise<ParsedPdfContent> {
+  return withPdfWork("text-extraction", () => parsePdfBufferExclusive(buffer, maxPages));
+}
+
+async function parsePdfBufferExclusive(buffer: ArrayBuffer, maxPages?: number): Promise<ParsedPdfContent> {
   // 复制一份再交给 pdfjs，避免 worker 通过 transfer detach 调用方持有的 buffer，
   // 否则 parseFromUrl 保存的 pdf_buffer 会变成空 buffer，导致上传空 PDF。
-  const doc = await getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
+  const loading = getDocument({ data: new Uint8Array(buffer.slice(0)), disableFontFace: true, maxImageSize: 4_000_000 });
   try {
+    const doc = await loading.promise;
     const metadata = await doc.getMetadata();
     const info = (metadata.info ?? {}) as {
       Title?: string;
@@ -96,6 +102,7 @@ export async function parsePdfBuffer(
         }
       }
       pages.push(text);
+      page.cleanup();
     }
 
     return {
@@ -111,7 +118,7 @@ export async function parsePdfBuffer(
       },
     };
   } finally {
-    await doc.destroy();
+    await loading.destroy();
   }
 }
 

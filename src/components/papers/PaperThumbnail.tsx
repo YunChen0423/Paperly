@@ -29,7 +29,21 @@ export function PaperThumbnail({ paper }: { paper: Paper }) {
     if (!visible || typeof cached === "string") return;
     const controller = new AbortController();
     let objectUrl: string | undefined;
-    fetch(`/api/papers/${paper.id}/thumbnail`, { signal: controller.signal })
+    const sleep = (ms: number) => new Promise<void>((resolve) => {
+      const finish = () => { window.clearTimeout(timer); controller.signal.removeEventListener("abort", finish); resolve(); };
+      const timer = window.setTimeout(finish, ms);
+      controller.signal.addEventListener("abort", finish, { once: true });
+    });
+    const fetchThumbnail = async () => {
+      for (let attempt = 0; ; attempt++) {
+        controller.signal.throwIfAborted();
+        const response = await fetch(`/api/papers/${paper.id}/thumbnail`, { signal: controller.signal });
+        if (response.status !== 429 || attempt >= 15) return response;
+        const retry = Number(response.headers.get("Retry-After")) || 3;
+        await sleep(Math.min(10000, Math.max(1000, retry * 1000)) + Math.random() * 1000);
+      }
+    };
+    fetchThumbnail()
       .then(async (response) => {
         if (response.status === 404) { setState("empty"); return; }
         if (!response.ok) throw new Error("thumbnail unavailable");

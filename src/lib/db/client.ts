@@ -10,6 +10,21 @@ let lastJwtDiagnosticAt = 0;
 const readState = new AsyncLocalStorage<{ stale: boolean }>();
 const readCache = new Map<string, { body: string; contentType: string; contentRange: string | null; savedAt: number }>();
 const READ_CACHE_MS = 5 * 60_000;
+const READ_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+
+function pruneReadCache() {
+  let total = 0;
+  for (const [key, entry] of readCache) {
+    if (Date.now() - entry.savedAt > READ_CACHE_MS) readCache.delete(key);
+    else total += 2 * (key.length + entry.body.length);
+  }
+  while (readCache.size && (total > READ_CACHE_MAX_BYTES || readCache.size > 32)) {
+    const key = readCache.keys().next().value!;
+    const entry = readCache.get(key)!;
+    total -= 2 * (key.length + entry.body.length);
+    readCache.delete(key);
+  }
+}
 
 export async function withDatabaseReadState<T>(load: () => Promise<T>): Promise<{ result: T; stale: boolean }> {
   const state = { stale: false };
@@ -101,7 +116,7 @@ const retryTransientJwtFetch: typeof fetch = async (input, init) => {
         const body = await response.clone().text();
         if (body.length < 1_500_000) {
           readCache.set(cacheKey, { body, contentType: response.headers.get("content-type") ?? "application/json", contentRange: response.headers.get("content-range"), savedAt: Date.now() });
-          if (readCache.size > 80) readCache.delete(readCache.keys().next().value!);
+          pruneReadCache();
         }
       }
       return response;
