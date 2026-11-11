@@ -2,6 +2,13 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { COMPANION_SESSION_COOKIE, verifyCompanionToken } from "@/lib/auth/companion-session";
 
+function isTransientAuthNetworkError(error: unknown): boolean {
+  const message = error instanceof Error
+    ? `${error.name}: ${error.message} ${error.cause instanceof Error ? error.cause.message : ""}`
+    : String(error);
+  return /network error|fetch failed|ECONNRESET|ETIMEDOUT|UND_ERR|ENOTFOUND|EAI_AGAIN/i.test(message);
+}
+
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
   // Machine-to-machine endpoints perform their own secret validation and do
@@ -62,7 +69,39 @@ export async function proxy(request: NextRequest) {
 
   const callbackPath = path === "/auth/callback";
   const passwordPath = path === "/auth/set-password";
-  const { data } = await supabase.auth.getClaims();
+  let claims: Awaited<ReturnType<typeof supabase.auth.getClaims>>;
+  try {
+    claims = await supabase.auth.getClaims();
+  } catch (error) {
+    if (!isTransientAuthNetworkError(error)) throw error;
+    // Local development should remain usable during a transient Supabase
+    // outage when a browser session already exists. Server pages have their
+    // own read-only unavailable state, so the permanent Desktop Reader entry
+    // can still render. Production never bypasses authentication.
+    if (process.env.NODE_ENV !== "production" && hasAuthSession) {
+      process.stderr.write(`[Paperly] Supabase auth temporarily unavailable; allowing local session path=${path}\n`);
+      return path === "/login"
+        ? NextResponse.redirect(new URL("/library", request.url))
+        : response;
+    }
+    return new NextResponse("Authentication service temporarily unavailable", {
+      status: 503,
+      headers: { "Retry-After": "3" },
+    });
+  }
+  if (claims.error && isTransientAuthNetworkError(claims.error)) {
+    if (process.env.NODE_ENV !== "production" && hasAuthSession) {
+      process.stderr.write(`[Paperly] Supabase auth temporarily unavailable; allowing local session path=${path}\n`);
+      return path === "/login"
+        ? NextResponse.redirect(new URL("/library", request.url))
+        : response;
+    }
+    return new NextResponse("Authentication service temporarily unavailable", {
+      status: 503,
+      headers: { "Retry-After": "3" },
+    });
+  }
+  const { data } = claims;
   const userId = data?.claims?.sub;
   let active = false;
   let passwordReady = false;
