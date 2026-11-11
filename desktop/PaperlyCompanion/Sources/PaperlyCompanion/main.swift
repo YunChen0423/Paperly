@@ -334,7 +334,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     editItem.submenu = editMenu
     mainMenu.addItem(editItem)
     NSApp.mainMenu = mainMenu
-    companionLog("application launch build=input-focus-v3 pid=\(ProcessInfo.processInfo.processIdentifier) executable=\(Bundle.main.executablePath ?? "unknown") macOS=\(ProcessInfo.processInfo.operatingSystemVersionString)")
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+    companionLog("application launch version=\(version) build=\(build) default=expanded pid=\(ProcessInfo.processInfo.processIdentifier) executable=\(Bundle.main.executablePath ?? "unknown")")
     let configuration = WKWebViewConfiguration()
     configuration.userContentController.add(self, name: "paperlyNative")
     configuration.userContentController.addUserScript(WKUserScript(source: """
@@ -482,6 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     guard let url = launchURL() else {
+      companionLog("startup welcome expanded=true")
       // A newly installed app must visibly open even before a website session
       // has been supplied. The next protocol command replaces this welcome.
       webView.loadHTMLString("""
@@ -496,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
       return
     }
     hasReaderContent = true
+    companionLog("startup reader expanded=true host=\(url.host ?? "unknown")")
     webView.load(URLRequest(url: url))
     resize(to: lastExpandedSize)
     panel.orderFrontRegardless()
@@ -525,6 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   }
 
   private func openReader(_ destination: URL) {
+    companionLog("open-reader expanded=true host=\(destination.host ?? "unknown") previousMinimized=\(isBubble)")
     rememberSiteURL(from: destination)
     hasReaderContent = true
     // Reuse the mounted reader only when it belongs to the same deployment.
@@ -549,19 +554,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     guard !terminationPending else { return .terminateLater }
     guard let webView else { return .terminateNow }
     terminationPending = true
+    let startedAt = Date()
+    companionLog("quit-offline start")
     // Keep the process alive while WebKit drains the last heartbeat and sends
     // offline. Terminating immediately after evaluateJavaScript drops the request.
-    let finish: @MainActor @Sendable () -> Void = { [weak self] in
+    let finish: @MainActor @Sendable (String) -> Void = { [weak self] outcome in
       guard let self, self.terminationPending else { return }
+      companionLog("quit-offline outcome=\(outcome) elapsedMs=\(Int(Date().timeIntervalSince(startedAt) * 1000))")
       self.terminationPending = false
       NSApp.reply(toApplicationShouldTerminate: true)
     }
     Task { @MainActor in
-      _ = try? await webView.callAsyncJavaScript("await window.__paperlyCompanionOffline?.()", arguments: [:], in: nil, contentWorld: .page)
-      finish()
+      do {
+        _ = try await webView.callAsyncJavaScript("await window.__paperlyCompanionOffline?.()", arguments: [:], in: nil, contentWorld: .page)
+        finish("completed")
+      } catch {
+        finish("javascript-error")
+      }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish("timeout") }
     return .terminateLater
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    companionLog("application-reopen expanded=true")
+    resize(to: lastExpandedSize)
+    panel?.orderFrontRegardless()
+    return true
   }
 
   func applicationWillTerminate(_ notification: Notification) {

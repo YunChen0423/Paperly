@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { signOutAction } from "@/app/login/actions";
+import { FloatingReadingDock } from "@/components/reading/FloatingReadingDock";
 
 const mainItems = [
   { href: "/library", label: "Library", icon: Library },
@@ -63,6 +64,7 @@ export function Sidebar({ collapsed, onToggle, showLogout }: { collapsed: boolea
         </div>
       </nav>
       <nav aria-label="设置" className={cn("border-t", collapsed ? "p-2" : "p-3")}>
+        <FloatingReadingDock collapsed={collapsed} />
         <Link href="/settings" data-tooltip={collapsed ? "Settings" : undefined} aria-label={collapsed ? "Settings" : undefined} className={cn("flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium transition-colors", collapsed && "justify-center", isActive("/settings") ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground")}>
           <Settings className="h-4 w-4" />
           {!collapsed && "Settings"}

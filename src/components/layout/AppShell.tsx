@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { BreadcrumbProvider } from "./DetailBreadcrumb";
-import { FloatingReadingDock } from "@/components/reading/FloatingReadingDock";
 
 export function AppShell({ children, showLogout }: { children: React.ReactNode; showLogout: boolean }) {
   const pathname = usePathname();
@@ -22,7 +21,6 @@ export function AppShell({ children, showLogout }: { children: React.ReactNode; 
         <TopBar detailTitle={title} />
         <main className={`min-h-0 min-w-0 flex-1 ${isPaperWorkspace ? "overflow-hidden" : "overflow-auto"}`}>{children}</main>
       </div>}</BreadcrumbProvider>
-      <FloatingReadingDock />
     </div>
   );
 }

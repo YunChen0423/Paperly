@@ -22,7 +22,7 @@ type ReadingSuggestion = { id: string; title: string; chineseTitle: string | nul
 type ReadingTarget = { paperId: string; page: number; pageOffset: number };
 const COMPANION_CONFIRM_TIMEOUT_MS = 3000;
 
-export function FloatingReadingDock() {
+export function FloatingReadingDock({ collapsed = false }: { collapsed?: boolean }) {
   const [active, setActive] = useState<boolean | null>(null);
   const [launching, setLaunching] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -30,8 +30,6 @@ export function FloatingReadingDock() {
   const [error, setError] = useState<string | null>(null);
   const [launchNotice, setLaunchNotice] = useState<string | null>(null);
   const busy = useRef(false);
-  const launcherRef = useRef<HTMLButtonElement | null>(null);
-  const launcherAnchor = useRef<{ x: number; y: number } | null>(null);
   const launchController = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -96,17 +94,14 @@ export function FloatingReadingDock() {
     if (!response.ok) throw new Error(response.status === 401 ? "请先登录，再打开桌面浮窗。" : "暂时无法打开桌面浮窗，请重试。");
     const payload = await response.json() as { url: string };
     signal.throwIfAborted();
-    const bounds = launcherRef.current?.getBoundingClientRect();
-    const browserTopInset = Math.max(0, window.outerHeight - window.innerHeight);
-    const anchor = launcherAnchor.current ?? (bounds ? {
-      x: window.screenX + bounds.left + bounds.width / 2,
-      y: window.screenY + browserTopInset + bounds.top + bounds.height / 2,
-    } : undefined);
     const bootstrapUrl = new URL(payload.url);
     // Only the ticket/path comes from the API; the browser knows the public
     // origin even when a reverse proxy rewrites the server's request URL.
     const publicBootstrap = new URL(`${bootstrapUrl.pathname}${bootstrapUrl.search}`, window.location.origin);
-    sendCompanionCommand("open", publicBootstrap.toString(), anchor);
+    // The permanent sidebar control is not the desktop bubble's location.
+    // Let the app retain its own saved screen position.
+    sendCompanionCommand("open", publicBootstrap.toString());
+    console.info("[Paperly desktop] open command sent", { origin: publicBootstrap.origin });
   }, []);
 
   const waitForCompanion = useCallback(async (deadline: number, signal: AbortSignal) => {
@@ -138,6 +133,8 @@ export function FloatingReadingDock() {
     const controller = new AbortController();
     launchController.current = controller;
     const deadline = Date.now() + COMPANION_CONFIRM_TIMEOUT_MS;
+    const startedAt = performance.now();
+    console.info("[Paperly desktop] launch started", { timeoutMs: COMPANION_CONFIRM_TIMEOUT_MS });
     const timer = window.setTimeout(() => {
       controller.abort();
       setLaunching(false);
@@ -145,10 +142,12 @@ export function FloatingReadingDock() {
     try {
       await openNativeReader(controller.signal);
       const confirmed = await waitForCompanion(deadline, controller.signal);
+      console.info("[Paperly desktop] launch confirmation", { confirmed, elapsedMs: Math.round(performance.now() - startedAt) });
       if (!confirmed) {
         setLaunchNotice("暂未确认连接；若浮窗已打开可直接阅读。");
       }
     } catch (reason) {
+      console.info("[Paperly desktop] launch ended", { timedOut: controller.signal.aborted, elapsedMs: Math.round(performance.now() - startedAt) });
       if (controller.signal.aborted) {
         setLaunchNotice("连接较慢，请重试；尚未安装可查看安装说明。");
       } else {
@@ -175,19 +174,18 @@ export function FloatingReadingDock() {
   useEffect(() => {
     const open = () => {
       setError(null);
-      if (companionWasInstalled()) startLaunch(true);
+      if (active || companionWasInstalled()) startLaunch(true);
       else {
         setSetupOpen(true);
       }
     };
     window.addEventListener(COMPANION_OPEN_EVENT, open);
     return () => window.removeEventListener(COMPANION_OPEN_EVENT, open);
-  }, [startLaunch]);
+  }, [active, startLaunch]);
 
-  // The running native bubble is the single purple control. After quitting,
-  // its heartbeat expires and the grey webpage launcher becomes available.
-  if (active === true) return null;
-  return <div className="fixed bottom-6 right-6 z-[70] print:hidden">
+  // This entry is always available. Heartbeats may update diagnostics, but no
+  // longer decide whether users are allowed to launch or restore the app.
+  return <div className="relative print:hidden">
     <Dialog open={setupOpen} onOpenChange={(open) => {
       setSetupOpen(open);
       if (!open) {
@@ -239,7 +237,7 @@ export function FloatingReadingDock() {
           </a>
 
           <div className="border-t pt-4">
-            <p className="mb-3 text-xs text-muted-foreground">已经安装？打开后，网页会自动确认连接并收起这个入口。</p>
+            <p className="mb-3 text-xs text-muted-foreground">已经安装？点击打开阅读窗口。左侧 Desktop Reader 入口会始终保留。</p>
             <Button
               type="button"
               variant="outline"
@@ -256,30 +254,21 @@ export function FloatingReadingDock() {
       </DialogContent>
     </Dialog>
     <Button
-      ref={launcherRef}
-      size="icon"
-      variant="secondary"
+      variant="ghost"
       disabled={launching}
-      className="h-[42px] w-[42px] rounded-full border border-slate-200 bg-slate-100 text-slate-500 shadow-sm hover:bg-slate-200"
-      aria-label="打开桌面浮窗工具"
-      data-tooltip={"安装或打开桌面阅读工具\n在其他应用中继续阅读"}
-      onClick={(event) => {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        // screenX/screenY already include the real browser chrome and OS window
-        // position. Apply only the viewport delta from the click to the button
-        // center instead of estimating the title-bar height.
-        launcherAnchor.current = {
-          x: event.screenX + bounds.left + bounds.width / 2 - event.clientX,
-          y: event.screenY + bounds.top + bounds.height / 2 - event.clientY,
-        };
+      className={`flex h-auto w-full items-center gap-2 rounded-md px-2 py-2 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground ${collapsed ? "justify-center" : "justify-start"}`}
+      aria-label={launching ? "正在打开 Desktop Reader" : "打开 Desktop Reader"}
+      aria-busy={launching}
+      data-tooltip={"Desktop Reader · 打开桌面阅读窗口\n入口始终可用，无需等待连接检测"}
+      onClick={() => {
         setError(null);
-        if (companionWasInstalled()) startLaunch(true);
+        if (active || companionWasInstalled()) startLaunch(true);
         else {
           setSetupOpen(true);
         }
       }}
-    >{launching ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" strokeWidth={2} />}</Button>
-    {launchNotice && <div role="status" className="absolute bottom-14 right-0 w-64 rounded-lg border bg-background p-3 text-xs text-muted-foreground shadow-sm">
+    >{launching ? <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" /> : <BookOpen className="h-4 w-4 shrink-0" strokeWidth={2} />}{!collapsed && <span>Desktop Reader</span>}</Button>
+    {launchNotice && <div role="status" className="absolute bottom-full left-0 z-50 mb-2 w-64 rounded-lg border bg-background p-3 text-xs text-muted-foreground shadow-sm">
       {launchNotice}
       <button type="button" className="mt-2 block text-primary underline" onClick={() => { setLaunchNotice(null); setSetupOpen(true); }}>查看安装说明</button>
     </div>}

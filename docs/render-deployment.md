@@ -105,10 +105,16 @@ from the click, including suggestions and session requests. A timeout displays
 a non-modal hint and keeps a previously confirmed installation. Late heartbeats
 clear the hint. Installation instructions open only when requested or needed.
 The native app opens expanded on launch (including a welcome on first install).
-On normal quit it stops/drains heartbeats and waits for an offline acknowledgement
-before exiting, bounded to two seconds if the network fails. The web launcher
-returns on its next one-second poll; crashes/network failures still use the
-12-second lease fallback. These native changes require updating the desktop app.
+The single website entry is a permanent Desktop Reader item above Settings in
+the sidebar (a book icon when collapsed). It never disappears based on presence,
+so users can relaunch immediately after quitting, including after a crash or
+network failure. There is no second website bubble in the bottom-right corner.
+On normal quit the app stops/drains heartbeats and waits for an offline
+acknowledgement, bounded to two seconds. Presence remains a connection hint with
+a 12-second lease fallback; it does not gate the entry. Desktop version 0.1.1 is
+required for expanded launch and the reliable quit flow. Logs in
+`/tmp/paperly-companion.log` include the actual app version, expanded-launch
+decisions, and quit acknowledgement duration/result, without session tickets.
 
 The beta download is committed at
 `public/downloads/Paperly-Companion-macOS.zip`, so Docker deployments serve it
