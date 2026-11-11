@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { signOutAction } from "@/app/login/actions";
+import { FloatingReadingDock } from "@/components/reading/FloatingReadingDock";
 
 const mainItems = [
   { href: "/library", label: "Library", icon: Library },
@@ -26,6 +27,10 @@ const mainItems = [
 
 export function Sidebar({ collapsed, onToggle, showLogout }: { collapsed: boolean; onToggle: () => void; showLogout: boolean }) {
   const pathname = usePathname();
+  const footerItemClass = cn(
+    "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] font-medium transition-colors",
+    collapsed && "justify-center",
+  );
 
   const isActive = (href: string) =>
     href === "/library"
@@ -34,8 +39,11 @@ export function Sidebar({ collapsed, onToggle, showLogout }: { collapsed: boolea
 
   return (
     <aside className={cn("flex shrink-0 flex-col border-r bg-muted/30", collapsed ? "w-14" : "w-56")}>
-      <div className={cn("flex h-14 items-center border-b", collapsed ? "justify-center" : "justify-between px-3")}>
-        {!collapsed && <span className="font-semibold">Paperly</span>}
+      <div className={cn("flex shrink-0 items-center border-b", collapsed ? "flex-col gap-2 py-3" : "h-14 justify-between px-3")}>
+        <div className="flex items-center gap-2">
+          {!collapsed && <span className="font-semibold">Paperly</span>}
+          <FloatingReadingDock collapsed={collapsed} />
+        </div>
         <button type="button" onClick={onToggle} aria-label={collapsed ? "展开目录栏" : "收起目录栏"} data-tooltip={collapsed ? "展开目录栏" : "收起目录栏"} className="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground">
           {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </button>
@@ -62,15 +70,15 @@ export function Sidebar({ collapsed, onToggle, showLogout }: { collapsed: boolea
           })}
         </div>
       </nav>
-      <nav aria-label="设置" className={cn("border-t", collapsed ? "p-2" : "p-3")}>
-        <Link href="/settings" data-tooltip={collapsed ? "Settings" : undefined} aria-label={collapsed ? "Settings" : undefined} className={cn("flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium transition-colors", collapsed && "justify-center", isActive("/settings") ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground")}>
-          <Settings className="h-4 w-4" />
+      <nav aria-label="设置" className={cn("space-y-1 border-t", collapsed ? "p-2" : "p-3")}>
+        <Link href="/settings" data-tooltip={collapsed ? "Settings" : undefined} aria-label={collapsed ? "Settings" : undefined} className={cn(footerItemClass, isActive("/settings") ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground")}>
+          <Settings className="h-4 w-4 shrink-0" />
           {!collapsed && "Settings"}
         </Link>
         {showLogout && <form action={signOutAction}>
           <button type="submit" data-tooltip={collapsed ? "Sign out" : undefined} aria-label={collapsed ? "Sign out" : undefined}
-            className={cn("mt-1 flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground", collapsed && "justify-center")}>
-            <LogOut className="h-4 w-4" />{!collapsed && "Sign out"}
+            className={cn(footerItemClass, "text-muted-foreground hover:bg-accent hover:text-foreground")}>
+            <LogOut className="h-4 w-4 shrink-0" />{!collapsed && "Sign out"}
           </button>
         </form>}
       </nav>

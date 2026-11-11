@@ -23,9 +23,16 @@ private func companionLog(_ message: String) {
 @MainActor
 final class ReaderPanel: NSPanel {
   var magnifyHandler: ((NSEvent) -> Void)?
+  var titleDragEnabled: (() -> Bool)?
   private var lastScrollLog = 0.0
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
+
+  func isTitleDragPoint(_ point: NSPoint) -> Bool {
+    let topInset = frame.height - point.y
+    return titleDragEnabled?() == true && topInset > 16 && topInset <= 44
+      && point.x > 16 && point.x < frame.width - 88
+  }
 
   override func sendEvent(_ event: NSEvent) {
     if event.type == .magnify {
@@ -36,6 +43,19 @@ final class ReaderPanel: NSPanel {
     if event.type == .leftMouseDown {
       makeKey()
       companionLog("panel-click key=\(isKeyWindow) active=\(NSApp.isActive) responder=\(String(describing: firstResponder.map { type(of: $0) }))")
+      // WKWebView consumes background mouse events, so AppKit's implicit
+      // background dragging never reaches the borderless reader panel.
+      // Reserve the title strip explicitly, leaving the 16pt resize hot zones
+      // and the right-hand flag/minimize controls to their normal handlers.
+      let point = event.locationInWindow
+      if isTitleDragPoint(point) {
+        companionLog("window-drag start frame=\(frame)")
+        NSCursor.closedHand.set()
+        performDrag(with: event)
+        NSCursor.arrow.set()
+        companionLog("window-drag end frame=\(frame)")
+        return
+      }
     }
     if event.type == .scrollWheel, event.timestamp - lastScrollLog > 0.3 {
       lastScrollLog = event.timestamp
@@ -281,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   private var isBubble = false
   private var interactionGeneration = 0
   private var hasReaderContent = false
-  private var restoringLastReader = false
+  private var terminationPending = false
   private var lastExpandedSize = NSSize(width: 460, height: 640)
   private var magnificationAmount = 0.0
   private var magnificationInProgress = false
@@ -334,7 +354,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     editItem.submenu = editMenu
     mainMenu.addItem(editItem)
     NSApp.mainMenu = mainMenu
-    companionLog("application launch build=input-focus-v3 pid=\(ProcessInfo.processInfo.processIdentifier) executable=\(Bundle.main.executablePath ?? "unknown") macOS=\(ProcessInfo.processInfo.operatingSystemVersionString)")
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+    companionLog("application launch version=\(version) build=\(build) default=expanded pid=\(ProcessInfo.processInfo.processIdentifier) executable=\(Bundle.main.executablePath ?? "unknown")")
     let configuration = WKWebViewConfiguration()
     configuration.userContentController.add(self, name: "paperlyNative")
     configuration.userContentController.addUserScript(WKUserScript(source: """
@@ -351,13 +373,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.addEventListener('unhandledrejection', e => log('unhandled-rejection', {message:String(e.reason)}));
         if (location.pathname.startsWith('/floating-reader')) {
           let previousStatus;
-          window.__paperlyCompanionOffline = () => navigator.sendBeacon('/api/companion/status?active=0');
-          const heartbeat = () => fetch('/api/companion/status', {method:'POST', credentials:'same-origin'}).then(response => {
+          let stopping = false;
+          let pending = Promise.resolve();
+          const heartbeat = () => {
+            if (stopping) return;
+            pending = pending.catch(() => {}).then(() => {
+              if (stopping) return;
+              return fetch('/api/companion/status', {method:'POST', credentials:'same-origin'}).then(response => {
             if (response.status !== previousStatus) log('companion-presence', {status:response.status});
             previousStatus = response.status;
-          }).catch(() => {});
+              });
+            }).catch(() => {});
+          };
           window.addEventListener('DOMContentLoaded', heartbeat, {once:true});
-          window.setInterval(heartbeat, 2000);
+          const timer = window.setInterval(heartbeat, 2000);
+          window.__paperlyCompanionOffline = async () => {
+            stopping = true;
+            window.clearInterval(timer);
+            await pending;
+            const response = await fetch('/api/companion/status?active=0', {method:'POST', credentials:'same-origin', keepalive:true});
+            log('companion-offline', {status:response.status});
+          };
         }
         log('document-start', {path:location.pathname});
       })();
@@ -442,6 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     self.webView = webView
     self.bubbleButton = bubbleButton
     self.resizeHandles = resizeHandles
+    panel.titleDragEnabled = { [weak self] in self?.isBubble == false }
     panel.magnifyHandler = { [weak self, weak webView] event in
       guard let self, let webView, !self.isBubble else { return }
       self.handleMagnification(event, in: webView)
@@ -453,12 +490,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
       let threshold: CGFloat = 16
       let horizontal = point.x <= threshold || point.x >= panel.frame.width - threshold
       let vertical = point.y <= threshold || point.y >= panel.frame.height - threshold
-      let zone = horizontal ? "horizontal" : vertical ? "vertical" : "content"
+      let titleDrag = panel.isTitleDragPoint(point)
+      let zone = horizontal ? "horizontal" : vertical ? "vertical" : titleDrag ? "title" : "content"
       if zone != self.lastCursorZone {
         self.lastCursorZone = zone
         companionLog("mouse-zone \(zone) point=\(point) size=\(panel.frame.size)")
       }
-      let cursor: NSCursor? = horizontal ? .resizeLeftRight : vertical ? .resizeUpDown : nil
+      let cursor: NSCursor? = horizontal ? .resizeLeftRight : vertical ? .resizeUpDown : titleDrag ? .openHand : nil
       if let cursor {
         self.keepCursorVisible(cursor, zone: zone)
       } else {
@@ -468,12 +506,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     guard let url = launchURL() else {
-      resize(to: bubbleSize)
+      companionLog("startup welcome expanded=true")
+      // A newly installed app must visibly open even before a website session
+      // has been supplied. The next protocol command replaces this welcome.
+      webView.loadHTMLString("""
+        <html><meta name="viewport" content="width=device-width, initial-scale=1"><body style="font:15px -apple-system;padding:28px;color:#334155;background:white;border-radius:20px">
+        <h2>Paperly Desktop Reader</h2><p>桌面阅读工具已打开。</p>
+        <p>请回到 Paperly 网页，点击书本图标继续阅读。</p>
+        <button onclick="window.webkit.messageHandlers.paperlyNative.postMessage({type:'minimize'})">收起为浮球</button>
+        </body></html>
+        """, baseURL: nil)
+      resize(to: lastExpandedSize)
+      panel.orderFrontRegardless()
       return
     }
     hasReaderContent = true
+    companionLog("startup reader expanded=true host=\(url.host ?? "unknown")")
     webView.load(URLRequest(url: url))
-    resize(to: restoringLastReader ? bubbleSize : lastExpandedSize)
+    resize(to: lastExpandedSize)
+    panel.orderFrontRegardless()
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -500,6 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   }
 
   private func openReader(_ destination: URL) {
+    companionLog("open-reader expanded=true host=\(destination.host ?? "unknown") previousMinimized=\(isBubble)")
     rememberSiteURL(from: destination)
     hasReaderContent = true
     // Reuse the mounted reader only when it belongs to the same deployment.
@@ -520,9 +572,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     panel?.orderFrontRegardless()
   }
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard !terminationPending else { return .terminateLater }
+    guard let webView else { return .terminateNow }
+    terminationPending = true
+    let startedAt = Date()
+    companionLog("quit-offline start")
+    // Keep the process alive while WebKit drains the last heartbeat and sends
+    // offline. Terminating immediately after evaluateJavaScript drops the request.
+    let finish: @MainActor @Sendable (String) -> Void = { [weak self] outcome in
+      guard let self, self.terminationPending else { return }
+      companionLog("quit-offline outcome=\(outcome) elapsedMs=\(Int(Date().timeIntervalSince(startedAt) * 1000))")
+      self.terminationPending = false
+      NSApp.reply(toApplicationShouldTerminate: true)
+    }
+    Task { @MainActor in
+      do {
+        _ = try await webView.callAsyncJavaScript("await window.__paperlyCompanionOffline?.()", arguments: [:], in: nil, contentWorld: .page)
+        finish("completed")
+      } catch {
+        finish("javascript-error")
+      }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish("timeout") }
+    return .terminateLater
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    companionLog("application-reopen expanded=true")
+    resize(to: lastExpandedSize)
+    panel?.orderFrontRegardless()
+    return true
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
     companionLog("application-will-terminate")
-    webView?.evaluateJavaScript("window.__paperlyCompanionOffline?.()")
     if let mouseMoveMonitor {
       NSEvent.removeMonitor(mouseMoveMonitor)
     }
@@ -744,7 +828,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     guard let raw = requested ?? stored,
           var components = URLComponents(string: raw),
           components.scheme == "http" || components.scheme == "https" else { return nil }
-    restoringLastReader = requested == nil && stored != nil
     var items = components.queryItems ?? []
     if !items.contains(where: { $0.name == "native" }) {
       items.append(URLQueryItem(name: "native", value: "1"))
@@ -861,6 +944,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     let minimizing = size == bubbleSize
     if minimizing && !isBubble {
       lastExpandedSize = panel.frame.size
+      // Cocoa's origin is bottom-left. Keep the bubble's right and bottom
+      // edges aligned with the reader's current frame, including after a
+      // title drag or resize, rather than reusing an older saved position.
+      rememberBubbleOrigin(NSPoint(
+        x: panel.frame.maxX - bubbleSize.width,
+        y: panel.frame.minY
+      ), useFullFrame: true)
     }
     isBubble = minimizing
     if minimizing {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, CheckCircle2, Download, LoaderCircle } from "lucide-react";
+import { BookOpen, Download, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,23 +22,57 @@ type ReadingSuggestion = { id: string; title: string; chineseTitle: string | nul
 type ReadingTarget = { paperId: string; page: number; pageOffset: number };
 const COMPANION_CONFIRM_TIMEOUT_MS = 3000;
 
-export function FloatingReadingDock() {
+export function FloatingReadingDock({ collapsed = false }: { collapsed?: boolean }) {
   const [active, setActive] = useState<boolean | null>(null);
   const [launching, setLaunching] = useState(false);
-  const [checkingInstallation, setCheckingInstallation] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
-  const [downloaded, setDownloaded] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
-  const launcherRef = useRef<HTMLButtonElement | null>(null);
-  const launcherAnchor = useRef<{ x: number; y: number } | null>(null);
-  const launchTimer = useRef<number | null>(null);
+  const launchController = useRef<AbortController | null>(null);
+  const downloadController = useRef<AbortController | null>(null);
+
+  const downloadInstaller = useCallback(async () => {
+    if (downloadController.current) return;
+    const controller = new AbortController();
+    downloadController.current = controller;
+    setDownloading(true);
+    setError(null);
+    try {
+      const response = await fetch("/downloads/Paperly-Companion-macOS.zip", {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
+      });
+      if (!response.ok) throw new Error("download failed");
+      const blob = await response.blob();
+      controller.signal.throwIfAborted();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "Paperly-Companion-macOS.zip";
+      document.body.appendChild(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+        // Give the browser time to consume the completed file before releasing it.
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    } catch {
+      if (!controller.signal.aborted) setError("下载失败，请重试。");
+    } finally {
+      downloadController.current = null;
+      setDownloading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
+    let checking = false;
     const check = async () => {
+      if (checking) return;
+      checking = true;
       try {
-        const response = await fetch("/api/companion/status", { signal: controller.signal, cache: "no-store" });
+        const response = await fetch("/api/companion/status", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]), cache: "no-store" });
         const payload = response.ok ? await response.json() as { active: boolean } : null;
         if (!payload) {
           if (!controller.signal.aborted) setActive((current) => current ?? false);
@@ -54,6 +88,8 @@ export function FloatingReadingDock() {
         }
       } catch {
         if (!controller.signal.aborted) setActive((current) => current ?? false);
+      } finally {
+        checking = false;
       }
     };
     void check();
@@ -66,13 +102,13 @@ export function FloatingReadingDock() {
     };
   }, []);
 
-  const openNativeReader = useCallback(async () => {
+  const openNativeReader = useCallback(async (signal: AbortSignal) => {
     const session = loadReadingSession();
     let target: ReadingTarget | null = session
       ? { paperId: session.paperId, page: session.page, pageOffset: session.pageOffset }
       : null;
     if (!target) {
-      const response = await fetch("/api/reading-suggestions");
+      const response = await fetch("/api/reading-suggestions", { signal });
       if (response.ok) {
         const payload = await response.json() as { suggestions: ReadingSuggestion[] };
         const suggestion = payload.suggestions[0];
@@ -86,28 +122,26 @@ export function FloatingReadingDock() {
     readerUrl.searchParams.set("offset", target.pageOffset.toFixed(3));
     const sessionRequest = new URL("/api/companion/session", window.location.origin);
     sessionRequest.searchParams.set("returnTo", `${readerUrl.pathname}${readerUrl.search}`);
-    const response = await fetch(sessionRequest);
+    const response = await fetch(sessionRequest, { signal });
     if (!response.ok) throw new Error(response.status === 401 ? "请先登录，再打开桌面浮窗。" : "暂时无法打开桌面浮窗，请重试。");
     const payload = await response.json() as { url: string };
-    const bounds = launcherRef.current?.getBoundingClientRect();
-    const browserTopInset = Math.max(0, window.outerHeight - window.innerHeight);
-    const anchor = launcherAnchor.current ?? (bounds ? {
-      x: window.screenX + bounds.left + bounds.width / 2,
-      y: window.screenY + browserTopInset + bounds.top + bounds.height / 2,
-    } : undefined);
+    signal.throwIfAborted();
     const bootstrapUrl = new URL(payload.url);
     // Only the ticket/path comes from the API; the browser knows the public
     // origin even when a reverse proxy rewrites the server's request URL.
     const publicBootstrap = new URL(`${bootstrapUrl.pathname}${bootstrapUrl.search}`, window.location.origin);
-    sendCompanionCommand("open", publicBootstrap.toString(), anchor);
+    // The permanent sidebar control is not the desktop bubble's location.
+    // Let the app retain its own saved screen position.
+    sendCompanionCommand("open", publicBootstrap.toString());
+    console.info("[Paperly desktop] open command sent", { origin: publicBootstrap.origin });
   }, []);
 
-  const waitForCompanion = useCallback(async (timeoutMs: number) => {
-    const deadline = Date.now() + timeoutMs;
+  const waitForCompanion = useCallback(async (deadline: number, signal: AbortSignal) => {
     while (Date.now() < deadline) {
-      await new Promise((resolve) => window.setTimeout(resolve, 500));
+      await new Promise((resolve) => window.setTimeout(resolve, Math.min(500, Math.max(0, deadline - Date.now()))));
+      if (signal.aborted || Date.now() >= deadline) return false;
       try {
-        const response = await fetch("/api/companion/status", { cache: "no-store", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+        const response = await fetch("/api/companion/status", { cache: "no-store", signal });
         if (response.ok && ((await response.json()) as { active: boolean }).active) {
           setActive(true);
           setCompanionActive(true);
@@ -121,88 +155,75 @@ export function FloatingReadingDock() {
     return false;
   }, []);
 
-  const launch = useCallback(async (showSetupOnFailure = false) => {
+  const launch = useCallback(async () => {
     if (busy.current) return;
     busy.current = true;
     setLaunching(true);
     setError(null);
+    setSetupOpen(false);
+    const controller = new AbortController();
+    launchController.current = controller;
+    const deadline = Date.now() + COMPANION_CONFIRM_TIMEOUT_MS;
+    const startedAt = performance.now();
+    console.info("[Paperly desktop] launch started", { timeoutMs: COMPANION_CONFIRM_TIMEOUT_MS });
+    const timer = window.setTimeout(() => {
+      controller.abort();
+      setLaunching(false);
+      setSetupOpen(true);
+    }, COMPANION_CONFIRM_TIMEOUT_MS);
     try {
-      await openNativeReader();
-      const confirmed = await waitForCompanion(COMPANION_CONFIRM_TIMEOUT_MS);
+      await openNativeReader(controller.signal);
+      const confirmed = await waitForCompanion(deadline, controller.signal);
+      console.info("[Paperly desktop] launch confirmation", { confirmed, elapsedMs: Math.round(performance.now() - startedAt) });
       if (!confirmed) {
-        setError("暂未确认桌面连接。如果浮窗已经打开，可以关闭此提示继续阅读；尚未安装时请下载安装。");
         setSetupOpen(true);
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "暂时无法打开桌面浮窗，请重试。");
-      if (showSetupOnFailure) {
-        setSetupOpen(true);
+      console.info("[Paperly desktop] launch ended", { timedOut: controller.signal.aborted, elapsedMs: Math.round(performance.now() - startedAt) });
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : "暂时无法打开桌面浮窗，请重试。");
       }
+      setSetupOpen(true);
     } finally {
+      window.clearTimeout(timer);
+      if (launchController.current === controller) launchController.current = null;
       busy.current = false;
       setLaunching(false);
-      setCheckingInstallation(false);
     }
   }, [openNativeReader, waitForCompanion]);
 
-  const startLaunch = useCallback((showSetupOnFailure: boolean) => {
+  const startLaunch = useCallback(() => {
     setError(null);
-    setSetupOpen(true);
-    setCheckingInstallation(true);
-    if (launchTimer.current !== null) window.clearTimeout(launchTimer.current);
-    // Let Paperly's own progress dialog paint before macOS handles the custom
-    // scheme. An uninstalled protocol handler can still show a system dialog,
-    // but it no longer appears before any Paperly feedback.
-    launchTimer.current = window.setTimeout(() => {
-      launchTimer.current = null;
-      void launch(showSetupOnFailure);
-    }, 180);
+    void launch();
   }, [launch]);
 
   useEffect(() => () => {
-    if (launchTimer.current !== null) window.clearTimeout(launchTimer.current);
+    launchController.current?.abort();
+    downloadController.current?.abort();
   }, []);
 
   useEffect(() => {
     const open = () => {
       setError(null);
-      if (companionWasInstalled()) startLaunch(true);
+      if (active || companionWasInstalled()) startLaunch();
       else {
-        setCheckingInstallation(false);
         setSetupOpen(true);
       }
     };
     window.addEventListener(COMPANION_OPEN_EVENT, open);
     return () => window.removeEventListener(COMPANION_OPEN_EVENT, open);
-  }, [startLaunch]);
+  }, [active, startLaunch]);
 
-  // The running native bubble is the single purple control. After quitting,
-  // its heartbeat expires and the grey webpage launcher becomes available.
-  if (active === true) return null;
-  return <div className="fixed bottom-6 right-6 z-[70] print:hidden">
+  // This entry is always available. Heartbeats may update diagnostics, but no
+  // longer decide whether users are allowed to launch or restore the app.
+  return <div className="relative print:hidden">
     <Dialog open={setupOpen} onOpenChange={(open) => {
       setSetupOpen(open);
       if (!open) {
         setError(null);
-        setCheckingInstallation(false);
-        if (launchTimer.current !== null) {
-          window.clearTimeout(launchTimer.current);
-          launchTimer.current = null;
-        }
       }
     }}>
       <DialogContent className="max-w-[440px] gap-0 overflow-hidden p-0">
-        {checkingInstallation ? <div className="flex min-h-56 flex-col items-center justify-center px-8 py-10 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-violet-100 text-violet-700">
-            <LoaderCircle className="h-6 w-6 animate-spin" />
-          </div>
-          <DialogHeader className="mt-5">
-            <DialogTitle>正在打开 Paperly Desktop Reader</DialogTitle>
-            <DialogDescription className="pt-1">
-              正在检测已安装的桌面工具…
-            </DialogDescription>
-          </DialogHeader>
-        </div> : <>
         <div className="border-b bg-gradient-to-br from-violet-50 to-white px-6 pb-5 pt-6">
           <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-violet-600 text-white shadow-sm">
             <BookOpen className="h-5 w-5" strokeWidth={2} />
@@ -233,27 +254,25 @@ export function FloatingReadingDock() {
             </li>
           </ol>
 
-          <a
-            href="/downloads/Paperly-Companion-macOS.zip"
-            download
-            onClick={() => {
-              setDownloaded(true);
-              setError(null);
-            }}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-violet-600 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2"
+          <button
+            type="button"
+            disabled={downloading}
+            aria-busy={downloading}
+            onClick={() => void downloadInstaller()}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-violet-600 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-70"
           >
-            {downloaded ? <CheckCircle2 className="h-4 w-4" /> : <Download className="h-4 w-4" />}
-            {downloaded ? "已开始下载" : "下载 macOS 版"}
-          </a>
+            {downloading ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            {downloading ? "下载中…" : "下载 macOS 版"}
+          </button>
 
           <div className="border-t pt-4">
-            <p className="mb-3 text-xs text-muted-foreground">已经安装？打开后，网页会自动确认连接并收起这个入口。</p>
+            <p className="mb-3 text-xs text-muted-foreground">已经安装？点击打开阅读窗口。左上角的书本入口会始终保留。</p>
             <Button
               type="button"
               variant="outline"
               className="w-full"
               disabled={launching}
-              onClick={() => startLaunch(false)}
+              onClick={startLaunch}
             >
               {launching && <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />}
               {launching ? "正在检测桌面工具…" : "我已安装，打开桌面浮窗"}
@@ -261,33 +280,22 @@ export function FloatingReadingDock() {
             {error && <p role="alert" className="mt-3 rounded-md bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-700">{error}</p>}
           </div>
         </div>
-        </>}
       </DialogContent>
     </Dialog>
     <Button
-      ref={launcherRef}
-      size="icon"
-      variant="secondary"
+      variant="ghost"
       disabled={launching}
-      className="h-[42px] w-[42px] rounded-full border border-slate-200 bg-slate-100 text-slate-500 shadow-sm hover:bg-slate-200"
-      aria-label="打开桌面浮窗工具"
-      data-tooltip={"安装或打开桌面阅读工具\n在其他应用中继续阅读"}
-      onClick={(event) => {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        // screenX/screenY already include the real browser chrome and OS window
-        // position. Apply only the viewport delta from the click to the button
-        // center instead of estimating the title-bar height.
-        launcherAnchor.current = {
-          x: event.screenX + bounds.left + bounds.width / 2 - event.clientX,
-          y: event.screenY + bounds.top + bounds.height / 2 - event.clientY,
-        };
+      className={`flex shrink-0 items-center justify-center gap-1.5 rounded-full border border-slate-200/90 bg-white font-medium text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 hover:shadow-[0_2px_4px_rgba(15,23,42,0.06)] active:bg-slate-100 active:shadow-none focus-visible:ring-slate-400 ${collapsed ? "h-8 w-8 p-0" : "h-7 px-2.5 py-0 text-xs"}`}
+      aria-label={launching ? "正在打开 Desktop Reader" : "打开 Desktop Reader"}
+      aria-busy={launching}
+      data-tooltip="打开桌面浮窗 · 在其他应用上方继续阅读"
+      onClick={() => {
         setError(null);
-        if (companionWasInstalled()) startLaunch(true);
+        if (active || companionWasInstalled()) startLaunch();
         else {
-          setCheckingInstallation(false);
           setSetupOpen(true);
         }
       }}
-    >{launching ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" strokeWidth={2} />}</Button>
+    >{launching ? <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" /> : <BookOpen className="h-4 w-4 shrink-0" strokeWidth={2} />}{!collapsed && <span>桌面浮窗</span>}</Button>
   </div>;
 }
