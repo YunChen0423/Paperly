@@ -15,7 +15,7 @@ function load(path, stubs) {
   return exports;
 }
 const stubs = {
-  "@/components/ui/button": { Button: ({ children, variant, ...props }) => React.createElement("button", props, children) },
+  "@/components/ui/button": { Button: ({ children, variant, ...props }) => React.createElement("button", { ...props, "data-variant": variant }, children) },
   "@/components/ui/dialog": Object.fromEntries(["Dialog", "DialogContent", "DialogDescription", "DialogHeader", "DialogTitle"].map((name) => [name, () => null])),
   "@/lib/reading-session": { loadReadingSession: () => null },
   "@/lib/companion": {},
