@@ -30,7 +30,7 @@ try {
       const html = renderToStaticMarkup(React.createElement(FloatingReadingDock, { collapsed }));
       assert.match(html, /aria-label="打开 Desktop Reader"/);
       assert.equal((html.match(/<button/g) ?? []).length, 1, "exactly one website entry regardless of presence");
-      assert.equal(html.includes("<span>Desktop Reader</span>"), !collapsed);
+      assert.equal(html.includes("<span>桌面浮窗</span>"), !collapsed);
       assert.equal(html.includes("fixed bottom"), false, "no competing website floating bubble");
       assert.equal(html.includes("正在打开 Paperly Desktop Reader"), false, "no loading modal");
     }

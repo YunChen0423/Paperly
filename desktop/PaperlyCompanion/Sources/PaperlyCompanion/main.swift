@@ -23,9 +23,16 @@ private func companionLog(_ message: String) {
 @MainActor
 final class ReaderPanel: NSPanel {
   var magnifyHandler: ((NSEvent) -> Void)?
+  var titleDragEnabled: (() -> Bool)?
   private var lastScrollLog = 0.0
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
+
+  func isTitleDragPoint(_ point: NSPoint) -> Bool {
+    let topInset = frame.height - point.y
+    return titleDragEnabled?() == true && topInset > 16 && topInset <= 44
+      && point.x > 16 && point.x < frame.width - 88
+  }
 
   override func sendEvent(_ event: NSEvent) {
     if event.type == .magnify {
@@ -36,6 +43,19 @@ final class ReaderPanel: NSPanel {
     if event.type == .leftMouseDown {
       makeKey()
       companionLog("panel-click key=\(isKeyWindow) active=\(NSApp.isActive) responder=\(String(describing: firstResponder.map { type(of: $0) }))")
+      // WKWebView consumes background mouse events, so AppKit's implicit
+      // background dragging never reaches the borderless reader panel.
+      // Reserve the title strip explicitly, leaving the 16pt resize hot zones
+      // and the right-hand flag/minimize controls to their normal handlers.
+      let point = event.locationInWindow
+      if isTitleDragPoint(point) {
+        companionLog("window-drag start frame=\(frame)")
+        NSCursor.closedHand.set()
+        performDrag(with: event)
+        NSCursor.arrow.set()
+        companionLog("window-drag end frame=\(frame)")
+        return
+      }
     }
     if event.type == .scrollWheel, event.timestamp - lastScrollLog > 0.3 {
       lastScrollLog = event.timestamp
@@ -458,6 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     self.webView = webView
     self.bubbleButton = bubbleButton
     self.resizeHandles = resizeHandles
+    panel.titleDragEnabled = { [weak self] in self?.isBubble == false }
     panel.magnifyHandler = { [weak self, weak webView] event in
       guard let self, let webView, !self.isBubble else { return }
       self.handleMagnification(event, in: webView)
@@ -469,12 +490,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
       let threshold: CGFloat = 16
       let horizontal = point.x <= threshold || point.x >= panel.frame.width - threshold
       let vertical = point.y <= threshold || point.y >= panel.frame.height - threshold
-      let zone = horizontal ? "horizontal" : vertical ? "vertical" : "content"
+      let titleDrag = panel.isTitleDragPoint(point)
+      let zone = horizontal ? "horizontal" : vertical ? "vertical" : titleDrag ? "title" : "content"
       if zone != self.lastCursorZone {
         self.lastCursorZone = zone
         companionLog("mouse-zone \(zone) point=\(point) size=\(panel.frame.size)")
       }
-      let cursor: NSCursor? = horizontal ? .resizeLeftRight : vertical ? .resizeUpDown : nil
+      let cursor: NSCursor? = horizontal ? .resizeLeftRight : vertical ? .resizeUpDown : titleDrag ? .openHand : nil
       if let cursor {
         self.keepCursorVisible(cursor, zone: zone)
       } else {
@@ -922,6 +944,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     let minimizing = size == bubbleSize
     if minimizing && !isBubble {
       lastExpandedSize = panel.frame.size
+      // Cocoa's origin is bottom-left. Keep the bubble's right and bottom
+      // edges aligned with the reader's current frame, including after a
+      // title drag or resize, rather than reusing an older saved position.
+      rememberBubbleOrigin(NSPoint(
+        x: panel.frame.maxX - bubbleSize.width,
+        y: panel.frame.minY
+      ), useFullFrame: true)
     }
     isBubble = minimizing
     if minimizing {
