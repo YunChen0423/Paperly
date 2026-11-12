@@ -9,7 +9,6 @@ import * as projectService from "@/features/projects/project-service";
 import { ensureDefaultFieldDefinitions, listFieldDefinitions } from "@/features/ai-fields/field-definition-service";
 import { runPaperAnalysis } from "@/features/ai-fields/run-paper-analysis";
 import {
-  completeParsedMetadataWithAi,
   generateChineseTitle,
   parseFromPdf,
   parseFromUrl,
@@ -21,6 +20,7 @@ import { paperTitleMatches } from "@/lib/papers/pdf-discovery";
 import { validPaperId } from "./attach-pdf";
 import { completePaperMetadata } from "./complete-paper-metadata";
 import { buildPaperSearchIndexFromBuffer } from "@/lib/papers/paper-search-index";
+import { importPaper, type ImportResult } from "./import-paper";
 
 function scheduleSearchIndex(paperId: string, title: string, buffer: ArrayBuffer): void {
   after(async () => {
@@ -30,20 +30,6 @@ function scheduleSearchIndex(paperId: string, title: string, buffer: ArrayBuffer
       console.error("论文全文索引建立失败", { paperId, error });
     }
   });
-}
-
-type ImportResult = {
-  id: string;
-  warning?: string;
-  duplicate?: { title: string; addedAt: string };
-};
-
-function pdfImportValues(parsed: Awaited<ReturnType<typeof parseFromUrl>>): Record<string, string> {
-  return {
-    ...(parsed.pdf_issue ? { __pdf_import_reason: parsed.pdf_issue } : {}),
-    ...(parsed.pdf_discovery_label ? { __pdf_source_label: parsed.pdf_discovery_label } : {}),
-    ...(parsed.original_url ? { __original_import_url: parsed.original_url } : {}),
-  };
 }
 
 function clearPdfState(values: Paper["ai_values"]): Paper["ai_values"] {
@@ -67,120 +53,16 @@ function missingMetadataWarning(parsed: Awaited<ReturnType<typeof parseFromPdf>>
     .filter(Boolean).join("；") || undefined;
 }
 
-function requireCompleteMetadata(parsed: Awaited<ReturnType<typeof parseFromPdf>>): void {
-  const warning = missingMetadataWarning(parsed);
-  if (warning) {
-    throw new Error(`未能完整识别论文信息：${warning}。已自动重试，请确认原文包含这些信息后再试。`);
-  }
-}
-
-export async function addPaperFromUrl(
-  formData: FormData,
-): Promise<ImportResult> {
+export async function addPaperFromUrl(formData: FormData): Promise<ImportResult> {
   const url = formData.get("url");
-  if (typeof url !== "string" || url.trim() === "") {
-    throw new Error("请输入论文链接");
-  }
-
-  const parsedLocal = await parseFromUrl(url.trim());
-  const duplicate = await paperService.findDuplicatePaper(parsedLocal);
-  if (duplicate) {
-    return { id: duplicate.id, duplicate: { title: duplicate.title, addedAt: duplicate.created_at } };
-  }
-  const parsed = await completeParsedMetadataWithAi(parsedLocal);
-  if (!parsed.title) throw new Error("未能从网页或 PDF 正文识别原文标题，请检查链接后重试。");
-  requireCompleteMetadata(parsed);
-  if (parsed.title !== parsedLocal.title) {
-    const aiDuplicate = await paperService.findDuplicatePaper(parsed);
-    if (aiDuplicate) return { id: aiDuplicate.id, duplicate: { title: aiDuplicate.title, addedAt: aiDuplicate.created_at } };
-  }
-
-  // 若从链接下载到了 PDF 全文，上传到 Storage 以获得稳定、可预览的来源
-  const paperId = crypto.randomUUID();
-  let pdfSource = parsed.pdf_source;
-  if (parsed.pdf_buffer) {
-    try {
-      pdfSource = await uploadPaperFile(paperId, "original", parsed.pdf_buffer, "application/pdf");
-    } catch {
-      // 上传失败时回退为外部链接
-    }
-  }
-
-  const paper = await paperService.createPaper({
-    id: paperId,
-    title: parsed.title,
-    chinese_title: parsed.chinese_title,
-    website_url: parsed.website_url,
-    pdf_source: pdfSource,
-    publication_source: parsed.publication_source,
-    published_at: parsed.published_at,
-    keywords: parsed.keywords,
-    paper_types: parsed.paper_types,
-    ai_values: pdfImportValues(parsed),
-  });
-
-  if (parsed.pdf_buffer) scheduleSearchIndex(paper.id, paper.title, parsed.pdf_buffer);
-
-  if (paper.pdf_source) {
-    try { await startTranslatePdfAction(paper.id); } catch { /* 导入成功不应受后台翻译启动失败影响，详情页会重试。 */ }
-  }
-  revalidatePath("/library");
-  return { id: paper.id, warning: missingMetadataWarning(parsed) };
+  if (typeof url !== "string" || !url.trim()) throw new Error("请输入论文链接");
+  return importPaper(url.trim());
 }
 
-export async function addPaperFromPdf(
-  formData: FormData,
-): Promise<ImportResult> {
+export async function addPaperFromPdf(formData: FormData): Promise<ImportResult> {
   const file = formData.get("file");
-  if (!(file instanceof File)) {
-    throw new Error("请选择 PDF 文件");
-  }
-  if (!file.name.toLowerCase().endsWith(".pdf")) {
-    throw new Error("仅支持 PDF 文件");
-  }
-  if (file.size > 50 * 1024 * 1024) {
-    throw new Error("单个 PDF 不能超过 50 MB");
-  }
-
-  const buffer = await file.arrayBuffer();
-  const parsedLocal = await parseFromPdf("", buffer);
-  const duplicate = await paperService.findDuplicatePaper(parsedLocal);
-  if (duplicate) {
-    return { id: duplicate.id, duplicate: { title: duplicate.title, addedAt: duplicate.created_at } };
-  }
-  const parsed = await completeParsedMetadataWithAi(parsedLocal);
-  if (!parsed.title) throw new Error("未能从 PDF 首页识别原文标题，请检查文件后重试。");
-  requireCompleteMetadata(parsed);
-  if (parsed.title !== parsedLocal.title) {
-    const aiDuplicate = await paperService.findDuplicatePaper(parsed);
-    if (aiDuplicate) return { id: aiDuplicate.id, duplicate: { title: aiDuplicate.title, addedAt: aiDuplicate.created_at } };
-  }
-
-  const paperId = crypto.randomUUID();
-  let pdfSource: string;
-  try {
-    pdfSource = await uploadPaperFile(paperId, "original", buffer, "application/pdf");
-  } catch (error) {
-    throw new Error(`PDF 上传失败：${error instanceof Error ? error.message : "未知错误"}`);
-  }
-
-  const paper = await paperService.createPaper({
-    id: paperId,
-    title: parsed.title,
-    chinese_title: parsed.chinese_title,
-    website_url: parsed.website_url,
-    pdf_source: pdfSource,
-    publication_source: parsed.publication_source,
-    published_at: parsed.published_at,
-    keywords: parsed.keywords,
-    paper_types: parsed.paper_types,
-  });
-
-  scheduleSearchIndex(paper.id, paper.title, buffer);
-
-  try { await startTranslatePdfAction(paper.id); } catch { /* 详情页可再次启动。 */ }
-  revalidatePath("/library");
-  return { id: paper.id, warning: missingMetadataWarning(parsed) };
+  if (!(file instanceof File)) throw new Error("请选择 PDF 文件");
+  return importPaper(file);
 }
 
 export async function retryPaperPdfDiscoveryAction(

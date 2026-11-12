@@ -17,8 +17,9 @@ function multiply(left: Matrix, right: Matrix): Matrix {
 }
 
 export async function selectRepresentativeFigure(buffer: ArrayBuffer): Promise<FigureRegion | null> {
-  const document = await getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
+  const loading = getDocument({ data: new Uint8Array(buffer.slice(0)), disableFontFace: true, maxImageSize: 8_000_000 });
   try {
+    const document = await loading.promise;
     // Inspect only until the first page with a qualifying figure. Cap very long
     // documents so a figure-free PDF cannot monopolize the thumbnail endpoint.
     const lastPage = Math.min(document.numPages, 40);
@@ -64,10 +65,11 @@ export async function selectRepresentativeFigure(buffer: ArrayBuffer): Promise<F
           }
         }
       }
+      page.cleanup();
       if (bestOnPage) return bestOnPage.region;
     }
     return null;
   } finally {
-    await document.destroy();
+    await loading.destroy();
   }
 }

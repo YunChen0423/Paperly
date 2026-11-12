@@ -8,9 +8,12 @@ import sharp from "sharp";
 import { getPaper, updatePaper } from "@/features/papers/paper-service";
 import { fetchPaperFile, uploadPaperFile } from "@/lib/storage/paper-files";
 import { selectRepresentativeFigure } from "@/lib/pdf/figure-selection";
+import { tryPdfWork } from "@/lib/pdf/work-limit";
 
 export const runtime = "nodejs";
 const run = promisify(execFile);
+sharp.cache({ memory: 16, files: 0, items: 32 });
+sharp.concurrency(1);
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -19,6 +22,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   const cached = paper.ai_values.__thumbnail_url;
   if (typeof cached === "string") return NextResponse.redirect(cached);
   if (paper.ai_values.__thumbnail_checked_v2 === "none") return new NextResponse(null, { status: 404 });
+
+  const release = tryPdfWork("thumbnail");
+  if (!release) return new NextResponse(null, { status: 429, headers: { "Retry-After": "3", "Cache-Control": "no-store" } });
 
   let directory: string | undefined;
   try {
@@ -41,6 +47,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       maxBuffer: 1024 * 1024,
       env: {
         ...process.env,
+        OMP_NUM_THREADS: "1",
         XDG_CACHE_HOME: tmpdir(),
         ...(process.platform === "darwin" ? { FONTCONFIG_FILE: join(process.cwd(), "src/lib/pdf/fontconfig.xml") } : {}),
       },
@@ -64,6 +71,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     console.warn("无法生成论文代表图片", id, error);
     return new NextResponse(null, { status: 503 });
   } finally {
-    if (directory) await rm(directory, { recursive: true, force: true });
+    try {
+      if (directory) await rm(directory, { recursive: true, force: true });
+    } finally { release(); }
   }
 }

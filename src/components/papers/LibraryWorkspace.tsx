@@ -7,6 +7,7 @@ import { LibraryTable } from "./LibraryTable";
 import { Button } from "@/components/ui/button";
 import type { Paper } from "@/types/paper";
 import type { Project } from "@/types/project";
+import { PaperImportCards } from "./PaperImportProvider";
 
 export function LibraryWorkspace({ papers, projects }: { papers: Paper[]; projects: Project[] }) {
   const [view, setView] = useState<"table" | "cards">("cards");
@@ -21,6 +22,7 @@ export function LibraryWorkspace({ papers, projects }: { papers: Paper[]; projec
         <AddPaperDialog />
       </div>
     </div>
+    <PaperImportCards />
     <LibraryTable papers={papers} projects={projects} view={view} />
   </div>;
 }

@@ -287,11 +287,12 @@ function mergeAiMetadata(
 async function tryAiMetadata(
   context: string,
   fallback: ParsedPaperFields,
+  options: { maxAttempts?: number; timeoutMs?: number } = {},
 ): Promise<ParsedPaperFields> {
   let result = fallback;
   let lastWarning: string | undefined;
   try {
-    for (let attempt = 0; attempt < AI_METADATA_MAX_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; attempt < (options.maxAttempts ?? AI_METADATA_MAX_ATTEMPTS); attempt += 1) {
       // 关键词可能确实未由作者提供，因此只强制检查一次，不把空关键词当作导入失败。
       const missing = attempt === 0 ? missingAiMetadata(result) : missingRequiredMetadata(result);
       if (missing.length === 0) return { ...result, warning: undefined };
@@ -303,6 +304,7 @@ async function tryAiMetadata(
         temperature: 0.1,
         maxTokens: 1200,
         thinking: "disabled",
+        timeoutMs: options.timeoutMs,
       });
       const obj = parseJsonObject(raw);
       if (!obj) {
@@ -327,7 +329,7 @@ function shouldUseAi(fields: ParsedPaperFields, useAi: boolean): boolean {
   return useAi && Boolean(fields.title || fields.raw_text) && missingAiMetadata(fields).length > 0;
 }
 
-export async function completeParsedMetadataWithAi(fields: ParsedPaperFields): Promise<ParsedPaperFields> {
+export async function completeParsedMetadataWithAi(fields: ParsedPaperFields, options: { maxAttempts?: number; timeoutMs?: number } = {}): Promise<ParsedPaperFields> {
   if (!shouldUseAi(fields, true)) return fields;
   const context = [
     `标题：${fields.title}`,
@@ -335,7 +337,7 @@ export async function completeParsedMetadataWithAi(fields: ParsedPaperFields): P
     `官网链接：${fields.website_url ?? ""}`,
     `来源：${fields.publication_source ?? ""}`,
   ].join("\n");
-  return tryAiMetadata(context, fields);
+  return tryAiMetadata(context, fields, options);
 }
 
 export async function parseFromUrl(
