@@ -1,5 +1,6 @@
 "use client";
 
+import { InvitationRequest } from "./invitation-request";
 import { useState, useTransition } from "react";
 import {
   sendPasswordSetupOtp,
@@ -45,6 +46,12 @@ export function PasswordSetupFlow() {
   const verifyCode = () => startTransition(async () => {
     setResult(await verifyPasswordSetupOtp(formData()));
   });
+
+  if (result?.error === "not-invited") return <div className="mt-4 space-y-3">
+    <p className="text-sm text-muted-foreground">此邮箱尚未受邀，请先提交使用权限申请。</p>
+    <InvitationRequest key={email} email={email} expanded />
+    <button type="button" onClick={() => setResult(null)} className="text-sm underline">使用其他邮箱</button>
+  </div>;
 
   return <div className="mt-4 space-y-3">
     <label htmlFor="setup-email" className="block text-sm font-medium">受邀邮箱</label>
