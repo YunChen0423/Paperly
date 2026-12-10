@@ -193,4 +193,6 @@ enabled:
 - Sender email: the same QQ email address
 - Sender name: `Paperly`
 
-Do not commit the SMTP key or paste it into Render; Supabase owns this setting.
+Do not commit the SMTP authorization code. Supabase owns the Auth mail setting.
+For invitation application notifications, the Paperly server also needs the SMTP
+credentials in Render environment variables; see `docs/invitation-requests.md`.

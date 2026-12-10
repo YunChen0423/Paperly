@@ -135,6 +135,7 @@ type TableOf<Row> = {
 export type Database = {
   public: {
     Tables: {
+      invitation_requests: TableOf<{ id: string; email: string; name: string; affiliation: string; reason: string; created_at: string; notified_at: string | null }>;
       companion_presence: TableOf<{ user_id: string; last_seen_at: string }>;
       app_members: TableOf<AppMemberRow>;
       ai_daily_usage: TableOf<AiDailyUsageRow>;
@@ -149,6 +150,7 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      reserve_invitation_request: { Args: { p_email: string; p_name: string; p_affiliation: string; p_reason: string }; Returns: string | null };
       consume_ai_quota: { Args: Record<string, never>; Returns: boolean };
       consume_ai_quota_for_user: { Args: { target_user: string }; Returns: boolean };
     };
